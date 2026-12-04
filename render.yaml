@@ -1,0 +1,67 @@
+# Render Blueprint for the Supersonic Dynamic Services API (backend/ only; the frontend is deployed separately).
+# Secrets use `sync: false`: Render asks for them in the dashboard and never stores them in this file.
+services:
+  - type: web
+    name: sds-api
+    runtime: python
+    rootDir: backend
+    region: frankfurt
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    preDeployCommand: alembic upgrade head
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*' --no-access-log
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: PAYMENT_PROVIDER
+        value: mollie
+      - key: ACCOUNTING_PROVIDER
+        value: moneybird
+      - key: MAIL_PROVIDER
+        value: smtp
+      - key: APP_ORIGIN
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OBJECT_STORAGE_ENDPOINT
+        sync: false
+      - key: OBJECT_STORAGE_REGION
+        sync: false
+      - key: OBJECT_STORAGE_BUCKET
+        sync: false
+      - key: OBJECT_STORAGE_ACCESS_KEY
+        sync: false
+      - key: OBJECT_STORAGE_SECRET_KEY
+        sync: false
+      - key: MOLLIE_API_KEY
+        sync: false
+      - key: MONEYBIRD_API_TOKEN
+        sync: false
+      - key: MONEYBIRD_ADMINISTRATION_ID
+        sync: false
+      - key: MAIL_PROVIDER_HOST
+        sync: false
+      - key: MAIL_PROVIDER_USERNAME
+        sync: false
+      - key: MAIL_PROVIDER_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: COMPANY_NAME
+        value: Supersonic Dynamic Services
