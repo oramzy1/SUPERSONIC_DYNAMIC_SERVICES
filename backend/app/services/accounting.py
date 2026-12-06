@@ -1,10 +1,12 @@
 """Accounting provider adapter (Moneybird API v2) behind an interface, plus a fake.
 
-All calls run from the durable outbox (services/outbox.py), never inside a user request, so a
-Moneybird outage cannot break checkout. Duplicate prevention:
-* contacts: our stable `customer_id` ("SDS-<user id>") is looked up before creating one;
-* sales invoices / payments: the Moneybird id is persisted immediately after creation and
-  checked before every attempt.
+All calls run from the background reconciler (services/accounting_sync.py), never inside a user
+request, so a Moneybird outage cannot break checkout. Nothing extra is stored locally; duplicate
+prevention relies on Moneybird itself:
+* contacts: looked up by our stable `customer_id` ("SDS-<user id>") before creating one;
+* sales invoices: looked up by `reference` (our invoice number) for that contact before
+  creating one; the id is then stored in invoices.moneybird_invoice_id;
+* payments: registered only while Moneybird does not already show the invoice as paid.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ class InvoiceLine:
 
 class AccountingProvider(Protocol):
     def ensure_contact(self, contact: ContactData) -> str: ...
+    def find_sales_invoice(self, *, contact_id: str, reference: str) -> str | None: ...
+    def sales_invoice_state(self, invoice_id: str) -> str: ...
     def create_sales_invoice(self, *, contact_id: str, reference: str, lines: list[InvoiceLine]) -> str: ...
     def finalize_sales_invoice(self, invoice_id: str) -> None: ...
     def register_payment(self, *, invoice_id: str, amount: Decimal, payment_date: date, transaction_id: str) -> str: ...
@@ -91,6 +95,23 @@ class MoneybirdProvider:
         }}
         created = self._request("POST", "/contacts.json", json=body)
         return str(created["id"])  # type: ignore[index]
+
+    def find_sales_invoice(self, *, contact_id: str, reference: str) -> str | None:
+        page = 1
+        while page <= 20:
+            rows = self._request("GET", "/sales_invoices.json",
+                                 params={"filter": f"contact_id:{contact_id},state:all", "per_page": 100, "page": page})
+            for inv in rows or []:
+                if inv.get("reference") == reference:
+                    return str(inv["id"])
+            if not rows or len(rows) < 100:
+                return None
+            page += 1
+        return None
+
+    def sales_invoice_state(self, invoice_id: str) -> str:
+        row = self._request("GET", f"/sales_invoices/{invoice_id}.json")
+        return str((row or {}).get("state", ""))
 
     def create_sales_invoice(self, *, contact_id: str, reference: str, lines: list[InvoiceLine]) -> str:
         details = []
@@ -140,6 +161,15 @@ class FakeAccountingProvider:
         if contact.customer_ref not in self.contacts:
             self.contacts[contact.customer_ref] = str(next(self._seq))
         return self.contacts[contact.customer_ref]
+
+    def find_sales_invoice(self, *, contact_id: str, reference: str) -> str | None:
+        self._maybe_fail()
+        return next((i for i, v in self.invoices.items()
+                     if v["contact_id"] == contact_id and v["reference"] == reference), None)
+
+    def sales_invoice_state(self, invoice_id: str) -> str:
+        self._maybe_fail()
+        return self.invoices[invoice_id]["state"]
 
     def create_sales_invoice(self, *, contact_id: str, reference: str, lines: list[InvoiceLine]) -> str:
         self._maybe_fail()

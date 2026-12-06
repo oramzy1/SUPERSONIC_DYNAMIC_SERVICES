@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # ── Auth ───────────────────────────────────────────────────
     JWT_SECRET: SecretStr = SecretStr("dev-only-insecure-secret-change-me-please-0123456789")
     JWT_ACCESS_TOKEN_TTL: int = 900  # seconds
-    JWT_REFRESH_TOKEN_TTL: int = 60 * 60 * 24 * 30  # seconds
+    JWT_REFRESH_TOKEN_TTL: int = 60 * 60 * 24 * 7  # seconds; stateless tokens cannot be revoked, keep short
     PASSWORD_RESET_TTL: int = 3600  # seconds
     ALLOW_CREW_SELF_REGISTRATION: bool = True
 
@@ -74,10 +74,9 @@ class Settings(BaseSettings):
     MAIL_PROVIDER_USE_TLS: bool = True
     MAIL_FROM: str = "Supersonic Dynamic Services <no-reply@example.com>"
 
-    # ── Background worker (outbox for provider sync) ───────────
+    # ── Background worker (Moneybird reconciler) ───────────────
     WORKER_ENABLED: bool = True
-    WORKER_POLL_SECONDS: int = 15
-    OUTBOX_MAX_ATTEMPTS: int = 10
+    WORKER_POLL_SECONDS: int = 300
 
     # ── Business ───────────────────────────────────────────────
     COMPANY_NAME: str = "Supersonic Dynamic Services"

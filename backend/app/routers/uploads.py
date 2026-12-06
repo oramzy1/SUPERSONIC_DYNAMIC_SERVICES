@@ -4,33 +4,29 @@ import tempfile
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from app.db import session_factory
 from app.enums import JobStatus, UploadPurpose
-from app.models import Job, UploadedAsset
+from app.models import Job
 from app.services.storage import get_storage
-from app.services.uploads import UploadGrant, verify_grant
+from app.services.uploads import UploadGrant, media_owner, photo_job, verify_grant
 
 router = APIRouter(tags=["Uploads"])
 CHUNK = 1024 * 1024
 
 
-def _store(grant: UploadGrant, spool, size: int, filename: str) -> None:  # noqa: ANN001
-    with session_factory()() as db:
-        if db.scalar(select(UploadedAsset.id).where(UploadedAsset.storage_key == grant.key)) is not None:
-            raise HTTPException(status_code=409, detail="This upload URL has already been used.")
-        if grant.purpose == UploadPurpose.JOB_PHOTO.value:
+def _store(grant: UploadGrant, spool) -> None:  # noqa: ANN001
+    storage = get_storage()
+    if storage.exists(grant.key):
+        raise HTTPException(status_code=409, detail="This upload URL has already been used.")
+    if grant.purpose == UploadPurpose.JOB_PHOTO.value:
+        with session_factory()() as db:
             job = db.get(Job, grant.job_id) if grant.job_id else None
             if job is None or job.status == JobStatus.CANCELLED.value:
                 raise HTTPException(status_code=409, detail="This job no longer accepts photos.")
-        spool.seek(0)
-        get_storage().put(grant.key, spool, grant.content_type)
-        db.add(UploadedAsset(owner_id=grant.user_id, job_id=grant.job_id, purpose=grant.purpose,
-                             storage_key=grant.key, original_filename=filename, content_type=grant.content_type,
-                             size_bytes=size))
-        db.commit()
+    spool.seek(0)
+    storage.put(grant.key, spool, grant.content_type)
 
 
 @router.put("/uploads/{key:path}", status_code=200, summary="Upload a file to a signed URL",
@@ -54,28 +50,31 @@ async def put_upload(key: str, request: Request) -> Response:
             spool.write(chunk)
         if size == 0:
             raise HTTPException(status_code=422, detail="Empty upload.")
-        await run_in_threadpool(_store, grant, spool, size, key.rsplit("/", 1)[-1])
+        await run_in_threadpool(_store, grant, spool)
     return Response(status_code=200)
 
 
 @router.get("/uploads/{key:path}", summary="Download an uploaded file", response_class=Response,
             responses={302: {"description": "Redirect to a short-lived storage URL"}})
 def get_upload(key: str) -> Response:
-    with session_factory()() as db:
-        asset = db.scalar(select(UploadedAsset).where(UploadedAsset.storage_key == key))
-    if asset is None:
+    # Only keys this API generates are served (never arbitrary bucket contents).
+    if media_owner(key) is None and photo_job(key) is None:
         raise HTTPException(status_code=404, detail="File not found.")
     storage = get_storage()
-    url = storage.download_url(asset.storage_key, expires_in=300)
+    info = storage.head(key)
+    if info is None:
+        raise HTTPException(status_code=404, detail="File not found.")
+    url = storage.download_url(key, expires_in=300)
     if url:
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, max-age=60"})
+
     def chunks():  # noqa: ANN202
-        with storage.open(asset.storage_key) as fh:
+        with storage.open(key) as fh:
             while data := fh.read(CHUNK):
                 yield data
 
     return StreamingResponse(
-        chunks(), media_type=asset.content_type,
+        chunks(), media_type=info.content_type,
         headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=300",
-                 "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Length": str(asset.size_bytes)},
+                 "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Length": str(info.size)},
     )

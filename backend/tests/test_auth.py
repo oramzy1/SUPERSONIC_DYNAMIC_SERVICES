@@ -21,7 +21,7 @@ def test_register_login_me_shapes(client) -> None:  # noqa: ANN001
     r = client.post("/auth/login", json={"email": "NEW.user@example.com", "password": "longenough1"})
     assert r.status_code == 200 and set(r.json()) == {"role", "access_token", "refresh_token"}
     claims = jwt.decode(r.json()["access_token"], options={"verify_signature": False})
-    assert set(claims) == {"sub", "typ", "sid", "ver", "iat", "exp", "jti"}  # no PII / role in the token
+    assert set(claims) == {"sub", "typ", "iat", "exp", "jti"}  # no PII / role in the token
     assert client.post("/auth/register", json=REG).status_code == 409
 
 
@@ -49,26 +49,34 @@ def test_unauthenticated_is_401(client) -> None:  # noqa: ANN001
     assert client.get("/account/me", headers={"Authorization": "Bearer garbage"}).status_code == 401
 
 
-def test_refresh_rotation_and_reuse_detection(client) -> None:  # noqa: ANN001
+def test_stateless_refresh(client) -> None:  # noqa: ANN001
     user = make_user("customer")
     tokens = client.post("/auth/login", json={"email": user.email, "password": PASSWORD}).json()
-    r1 = client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
-    assert r1.status_code == 200 and set(r1.json()) == {"access_token", "refresh_token"}
-    new = r1.json()
-    assert new["refresh_token"] != tokens["refresh_token"]
-    # Re-using the rotated token is treated as theft: the whole session family is revoked.
-    assert client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 401
-    assert client.post("/auth/refresh", json={"refresh_token": new["refresh_token"]}).status_code == 401
-    assert client.get("/account/me", headers={"Authorization": f"Bearer {new['access_token']}"}).status_code == 401
+    r = client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert r.status_code == 200 and set(r.json()) == {"access_token", "refresh_token"}
+    assert r.json()["refresh_token"] != tokens["refresh_token"]
+    assert client.get("/account/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"}).status_code == 200
+    # An access token is not accepted as a refresh token, and garbage is rejected
+    assert client.post("/auth/refresh", json={"refresh_token": tokens["access_token"]}).status_code == 401
+    assert client.post("/auth/refresh", json={"refresh_token": "nope"}).status_code == 401
+    claims = jwt.decode(tokens["refresh_token"], options={"verify_signature": False})
+    assert claims["typ"] == "refresh" and "email" not in claims and "role" not in claims
 
 
-def test_logout_revokes_session(client) -> None:  # noqa: ANN001
+def test_deactivated_user_loses_access_immediately(client, admin) -> None:  # noqa: ANN001
     user = make_user("customer")
     tokens = client.post("/auth/login", json={"email": user.email, "password": PASSWORD}).json()
     h = {"Authorization": f"Bearer {tokens['access_token']}"}
-    assert client.post("/auth/logout", headers=h).status_code == 200
+    assert admin.delete(f"/account/users/{user.id}").status_code == 200
     assert client.get("/account/me", headers=h).status_code == 401
     assert client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+
+
+def test_logout_endpoint(client) -> None:  # noqa: ANN001
+    user = make_user("customer")
+    h = login(client, user)
+    assert client.post("/auth/logout", headers=h).json() == {"message": "Logged out."}
+    assert client.post("/auth/logout").status_code == 401
 
 
 def test_forgot_and_reset_password(client) -> None:  # noqa: ANN001
@@ -81,28 +89,28 @@ def test_forgot_and_reset_password(client) -> None:  # noqa: ANN001
     assert len(outbox) == 1
     link = next(line for line in outbox[0].body.splitlines() if "reset-password?token=" in line)
     token = link.split("token=")[1].strip()
-    old = login(client, user)
+    old_refresh = client.post("/auth/login", json={"email": user.email, "password": PASSWORD}).json()["refresh_token"]
     r = client.post("/auth/password/reset", json={"token": token, "new_password": "brand-new-pass",
                                                    "password_confirmation": "brand-new-pass"})
     assert r.status_code == 200
-    assert client.get("/account/me", headers=old).status_code == 401  # all sessions revoked
     assert client.post("/auth/password/reset", json={"token": token, "new_password": "another-pass1",
                                                       "password_confirmation": "another-pass1"}).status_code == 400
     assert client.post("/auth/login", json={"email": user.email, "password": "brand-new-pass"}).status_code == 200
+    # The reset changed the password hash, so refresh tokens issued before it stop working
+    assert client.post("/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
 
 
-def test_change_password_keeps_current_session_only(client) -> None:  # noqa: ANN001
+def test_change_password_invalidates_refresh_tokens(client) -> None:  # noqa: ANN001
     user = make_user("customer")
-    this_browser = login(client, user)
-    other_device = login(client, user)
-    r = client.put("/account/me/password", headers=this_browser,
-                   json={"current_password": "wrong", "new_password": "whatever123"})
+    tokens = client.post("/auth/login", json={"email": user.email, "password": PASSWORD}).json()
+    h = {"Authorization": f"Bearer {tokens['access_token']}"}
+    r = client.put("/account/me/password", headers=h, json={"current_password": "wrong", "new_password": "whatever123"})
     assert r.status_code == 400
-    r = client.put("/account/me/password", headers=this_browser,
-                   json={"current_password": PASSWORD, "new_password": "whatever123"})
+    r = client.put("/account/me/password", headers=h, json={"current_password": PASSWORD, "new_password": "whatever123"})
     assert r.status_code == 200
-    assert client.get("/account/me", headers=this_browser).status_code == 200
-    assert client.get("/account/me", headers=other_device).status_code == 401
+    assert client.get("/account/me", headers=h).status_code == 200  # access token valid until it expires
+    assert client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+    assert client.post("/auth/login", json={"email": user.email, "password": "whatever123"}).status_code == 200
 
 
 def test_login_rate_limit(client, monkeypatch) -> None:  # noqa: ANN001

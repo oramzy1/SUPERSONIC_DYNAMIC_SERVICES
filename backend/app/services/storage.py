@@ -1,24 +1,33 @@
 """Object storage behind a small interface.
 
-* `S3Storage` works with any S3-compatible store: Supabase Storage (S3 endpoint
-  `https://<project-ref>.supabase.co/storage/v1/s3`), Cloudflare R2 or AWS S3. The bucket should
-  be PRIVATE - files are served through short-lived signed URLs.
+* `S3Storage` works with any S3-compatible store: Cloudflare R2 (endpoint
+  `https://<account-id>.r2.cloudflarestorage.com`, region `auto`), Supabase Storage or AWS S3.
+  Files are served through short-lived signed URLs, so the bucket can stay private.
 * `LocalStorage` is for development and tests only (Render's disk is ephemeral).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from app.config import get_settings
 
 
+@dataclass(frozen=True)
+class ObjectInfo:
+    content_type: str
+    size: int
+
+
 class Storage(Protocol):
     def put(self, key: str, fileobj: BinaryIO, content_type: str) -> None: ...
     def exists(self, key: str) -> bool: ...
+    def head(self, key: str) -> ObjectInfo | None: ...
     def download_url(self, key: str, expires_in: int = 300) -> str | None:
         """Short-lived URL to redirect to, or None if the API must stream the file itself."""
     def open(self, key: str) -> BinaryIO: ...
@@ -43,9 +52,18 @@ class LocalStorage:
         with open(tmp, "wb") as fh:
             shutil.copyfileobj(fileobj, fh)
         os.replace(tmp, p)
+        p.with_name(p.name + ".meta.json").write_text(json.dumps({"content_type": content_type}))
 
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
+
+    def head(self, key: str) -> ObjectInfo | None:
+        p = self._path(key)
+        if not p.is_file():
+            return None
+        meta = p.with_name(p.name + ".meta.json")
+        ctype = json.loads(meta.read_text())["content_type"] if meta.is_file() else "application/octet-stream"
+        return ObjectInfo(content_type=ctype, size=p.stat().st_size)
 
     def download_url(self, key: str, expires_in: int = 300) -> str | None:
         return None
@@ -79,13 +97,17 @@ class S3Storage:
         self.client.upload_fileobj(fileobj, self.bucket, key, ExtraArgs={"ContentType": content_type})
 
     def exists(self, key: str) -> bool:
+        return self.head(key) is not None
+
+    def head(self, key: str) -> ObjectInfo | None:
         from botocore.exceptions import ClientError
 
         try:
-            self.client.head_object(Bucket=self.bucket, Key=key)
-            return True
+            r = self.client.head_object(Bucket=self.bucket, Key=key)
         except ClientError:
-            return False
+            return None
+        return ObjectInfo(content_type=r.get("ContentType") or "application/octet-stream",
+                          size=int(r.get("ContentLength") or 0))
 
     def download_url(self, key: str, expires_in: int = 300) -> str | None:
         return self.client.generate_presigned_url(

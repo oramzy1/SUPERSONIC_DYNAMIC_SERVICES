@@ -1,0 +1,261 @@
+== COLUMNS (table | column | type | udt | len | prec | scale | nullable | default)
+contact_messages | id | integer | int4 |  | 32 | 0 | NO | nextval('contact_messages_id_seq'::regclass)
+contact_messages | name | character varying | varchar | 255 |  |  | NO | 
+contact_messages | email | character varying | varchar | 255 |  |  | NO | 
+contact_messages | phone | character varying | varchar | 50 |  |  | YES | 
+contact_messages | subject | character varying | varchar | 255 |  |  | NO | 
+contact_messages | message | text | text |  |  |  | NO | 
+contact_messages | is_read | boolean | bool |  |  |  | NO | 
+contact_messages | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+contracts | id | integer | int4 |  | 32 | 0 | NO | nextval('contracts_id_seq'::regclass)
+contracts | quote_id | integer | int4 |  | 32 | 0 | NO | 
+contracts | customer_id | integer | int4 |  | 32 | 0 | NO | 
+contracts | contract_number | character varying | varchar | 100 |  |  | NO | 
+contracts | status | character varying | varchar | 32 |  |  | NO | 
+contracts | customer_name | character varying | varchar | 255 |  |  | NO | 
+contracts | customer_email | character varying | varchar | 255 |  |  | NO | 
+contracts | service_type | character varying | varchar | 100 |  |  | NO | 
+contracts | additional_services | json | json |  |  |  | YES | 
+contracts | move_date | date | date |  |  |  | YES | 
+contracts | delivery_date | date | date |  |  |  | YES | 
+contracts | amount | numeric | numeric |  | 12 | 2 | NO | 
+contracts | terms_snapshot | text | text |  |  |  | NO | 
+contracts | valid_until | timestamp with time zone | timestamptz |  |  |  | YES | 
+contracts | signing_token | character varying | varchar | 128 |  |  | NO | 
+contracts | decline_reason | text | text |  |  |  | YES | 
+contracts | customer_signed_name | character varying | varchar | 255 |  |  | YES | 
+contracts | customer_signed_at | timestamp with time zone | timestamptz |  |  |  | YES | 
+contracts | customer_signed_ip | character varying | varchar | 64 |  |  | YES | 
+contracts | customer_user_agent | character varying | varchar | 500 |  |  | YES | 
+contracts | company_signed_by | integer | int4 |  | 32 | 0 | YES | 
+contracts | company_signed_name | character varying | varchar | 255 |  |  | YES | 
+contracts | company_signed_at | timestamp with time zone | timestamptz |  |  |  | YES | 
+contracts | pdf_key | character varying | varchar | 500 |  |  | YES | 
+contracts | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+contracts | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+invoices | id | integer | int4 |  | 32 | 0 | NO | nextval('invoices_id_seq'::regclass)
+invoices | job_id | integer | int4 |  | 32 | 0 | YES | 
+invoices | quote_id | integer | int4 |  | 32 | 0 | YES | 
+invoices | customer_id | integer | int4 |  | 32 | 0 | NO | 
+invoices | invoice_number | character varying | varchar | 100 |  |  | NO | 
+invoices | invoice_type | USER-DEFINED | invoicetype |  |  |  | NO | 
+invoices | total_amount | numeric | numeric |  | 12 | 2 | NO | 
+invoices | status | USER-DEFINED | invoicestatus |  |  |  | NO | 
+invoices | moneybird_invoice_id | character varying | varchar | 100 |  |  | YES | 
+invoices | pdf_url | character varying | varchar | 500 |  |  | YES | 
+invoices | mollie_payment_id | character varying | varchar | 100 |  |  | YES | 
+invoices | paid_at | timestamp with time zone | timestamptz |  |  |  | YES | 
+invoices | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+invoices | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+job_status_history | id | integer | int4 |  | 32 | 0 | NO | nextval('job_status_history_id_seq'::regclass)
+job_status_history | job_id | integer | int4 |  | 32 | 0 | NO | 
+job_status_history | status | USER-DEFINED | jobstatus |  |  |  | NO | 
+job_status_history | changed_by | integer | int4 |  | 32 | 0 | NO | 
+job_status_history | notes | text | text |  |  |  | YES | 
+job_status_history | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+jobs | id | integer | int4 |  | 32 | 0 | NO | nextval('jobs_id_seq'::regclass)
+jobs | quote_id | integer | int4 |  | 32 | 0 | NO | 
+jobs | customer_id | integer | int4 |  | 32 | 0 | NO | 
+jobs | status | USER-DEFINED | jobstatus |  |  |  | NO | 
+jobs | scheduled_start | timestamp with time zone | timestamptz |  |  |  | YES | 
+jobs | scheduled_end | timestamp with time zone | timestamptz |  |  |  | YES | 
+jobs | crew_ids | json | json |  |  |  | YES | 
+jobs | dispatcher_id | integer | int4 |  | 32 | 0 | YES | 
+jobs | tracking_token | character varying | varchar | 100 |  |  | NO | 
+jobs | photos | json | json |  |  |  | YES | 
+jobs | notes | text | text |  |  |  | YES | 
+jobs | cancelled_at | timestamp with time zone | timestamptz |  |  |  | YES | 
+jobs | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+jobs | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+jobs_crew | id | integer | int4 |  | 32 | 0 | NO | nextval('jobs_crew_id_seq'::regclass)
+jobs_crew | job_id | integer | int4 |  | 32 | 0 | NO | 
+jobs_crew | user_id | integer | int4 |  | 32 | 0 | NO | 
+jobs_crew | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+notifications | id | integer | int4 |  | 32 | 0 | NO | nextval('notifications_id_seq'::regclass)
+notifications | user_id | integer | int4 |  | 32 | 0 | NO | 
+notifications | type | character varying | varchar | 50 |  |  | NO | 
+notifications | title | character varying | varchar | 255 |  |  | NO | 
+notifications | message | text | text |  |  |  | YES | 
+notifications | entity_type | character varying | varchar | 50 |  |  | YES | 
+notifications | entity_id | integer | int4 |  | 32 | 0 | YES | 
+notifications | is_read | boolean | bool |  |  |  | NO | 
+notifications | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+password_reset_tokens | id | integer | int4 |  | 32 | 0 | NO | nextval('password_reset_tokens_id_seq'::regclass)
+password_reset_tokens | user_id | integer | int4 |  | 32 | 0 | NO | 
+password_reset_tokens | token_hash | character varying | varchar | 255 |  |  | NO | 
+password_reset_tokens | used | boolean | bool |  |  |  | NO | 
+password_reset_tokens | expires_at | timestamp with time zone | timestamptz |  |  |  | NO | 
+password_reset_tokens | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+payment_webhooks | id | integer | int4 |  | 32 | 0 | NO | nextval('payment_webhooks_id_seq'::regclass)
+payment_webhooks | webhook_id | character varying | varchar | 255 |  |  | NO | 
+payment_webhooks | invoice_id | integer | int4 |  | 32 | 0 | NO | 
+payment_webhooks | payment_id | character varying | varchar | 100 |  |  | NO | 
+payment_webhooks | status | character varying | varchar | 50 |  |  | NO | 
+payment_webhooks | processed | boolean | bool |  |  |  | NO | 
+payment_webhooks | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+quote_counter_offers | id | integer | int4 |  | 32 | 0 | NO | nextval('quote_counter_offers_id_seq'::regclass)
+quote_counter_offers | quote_id | integer | int4 |  | 32 | 0 | NO | 
+quote_counter_offers | offered_by | integer | int4 |  | 32 | 0 | NO | 
+quote_counter_offers | amount | numeric | numeric |  | 12 | 2 | NO | 
+quote_counter_offers | message | text | text |  |  |  | YES | 
+quote_counter_offers | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+quote_requests | id | integer | int4 |  | 32 | 0 | NO | nextval('quote_requests_id_seq'::regclass)
+quote_requests | customer_id | integer | int4 |  | 32 | 0 | NO | 
+quote_requests | move_type | character varying | varchar | 100 |  |  | NO | 
+quote_requests | address_from | text | text |  |  |  | NO | 
+quote_requests | address_to | text | text |  |  |  | NO | 
+quote_requests | description | text | text |  |  |  | NO | 
+quote_requests | video_url | character varying | varchar | 500 |  |  | YES | 
+quote_requests | contact_name | character varying | varchar | 255 |  |  | YES | 
+quote_requests | company | character varying | varchar | 255 |  |  | YES | 
+quote_requests | contact_email | character varying | varchar | 255 |  |  | YES | 
+quote_requests | contact_phone | character varying | varchar | 50 |  |  | YES | 
+quote_requests | move_date | date | date |  |  |  | YES | 
+quote_requests | delivery_date | date | date |  |  |  | YES | 
+quote_requests | storage_size | character varying | varchar | 50 |  |  | YES | 
+quote_requests | freight_weight | character varying | varchar | 50 |  |  | YES | 
+quote_requests | additional_services | json | json |  |  |  | YES | 
+quote_requests | status | USER-DEFINED | quoterequeststatus |  |  |  | NO | 
+quote_requests | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+quote_requests | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+quotes | id | integer | int4 |  | 32 | 0 | NO | nextval('quotes_id_seq'::regclass)
+quotes | quote_request_id | integer | int4 |  | 32 | 0 | NO | 
+quotes | customer_id | integer | int4 |  | 32 | 0 | NO | 
+quotes | quote_number | character varying | varchar | 100 |  |  | NO | 
+quotes | total_price | numeric | numeric |  | 12 | 2 | NO | 
+quotes | valid_until | timestamp with time zone | timestamptz |  |  |  | NO | 
+quotes | pdf_url | character varying | varchar | 500 |  |  | YES | 
+quotes | line_items | json | json |  |  |  | YES | 
+quotes | moneybird_quote_id | character varying | varchar | 100 |  |  | YES | 
+quotes | status | USER-DEFINED | quoterequeststatus |  |  |  | NO | 
+quotes | reject_reason | text | text |  |  |  | YES | 
+quotes | rejected_by | integer | int4 |  | 32 | 0 | YES | 
+quotes | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+quotes | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+support_tickets | id | integer | int4 |  | 32 | 0 | NO | nextval('support_tickets_id_seq'::regclass)
+support_tickets | customer_id | integer | int4 |  | 32 | 0 | YES | 
+support_tickets | email | character varying | varchar | 255 |  |  | NO | 
+support_tickets | subject | character varying | varchar | 255 |  |  | NO | 
+support_tickets | message | text | text |  |  |  | NO | 
+support_tickets | is_resolved | boolean | bool |  |  |  | NO | 
+support_tickets | resolved_at | timestamp with time zone | timestamptz |  |  |  | YES | 
+support_tickets | resolved_by | integer | int4 |  | 32 | 0 | YES | 
+support_tickets | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+users | id | integer | int4 |  | 32 | 0 | NO | nextval('users_id_seq'::regclass)
+users | email | character varying | varchar | 255 |  |  | NO | 
+users | password_hash | character varying | varchar | 255 |  |  | NO | 
+users | full_name | character varying | varchar | 255 |  |  | NO | 
+users | role | USER-DEFINED | userrole |  |  |  | NO | 
+users | phone | character varying | varchar | 50 |  |  | YES | 
+users | profile_image_url | character varying | varchar | 1024 |  |  | YES | 
+users | is_active | boolean | bool |  |  |  | NO | 
+users | is_anonymized | boolean | bool |  |  |  | NO | 
+users | created_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+users | updated_at | timestamp with time zone | timestamptz |  |  |  | NO | now()
+== CONSTRAINTS
+users | users_pkey | PRIMARY KEY (id)
+contact_messages | contact_messages_pkey | PRIMARY KEY (id)
+quote_requests | quote_requests_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+quote_requests | quote_requests_pkey | PRIMARY KEY (id)
+support_tickets | support_tickets_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+support_tickets | support_tickets_pkey | PRIMARY KEY (id)
+support_tickets | support_tickets_resolved_by_fkey | FOREIGN KEY (resolved_by) REFERENCES users(id)
+notifications | notifications_pkey | PRIMARY KEY (id)
+notifications | notifications_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+password_reset_tokens | password_reset_tokens_pkey | PRIMARY KEY (id)
+password_reset_tokens | password_reset_tokens_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+quotes | quotes_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+quotes | quotes_pkey | PRIMARY KEY (id)
+quotes | quotes_quote_number_key | UNIQUE (quote_number)
+quotes | quotes_quote_request_id_fkey | FOREIGN KEY (quote_request_id) REFERENCES quote_requests(id)
+quotes | quotes_rejected_by_fkey | FOREIGN KEY (rejected_by) REFERENCES users(id)
+quote_counter_offers | quote_counter_offers_offered_by_fkey | FOREIGN KEY (offered_by) REFERENCES users(id)
+quote_counter_offers | quote_counter_offers_pkey | PRIMARY KEY (id)
+quote_counter_offers | quote_counter_offers_quote_id_fkey | FOREIGN KEY (quote_id) REFERENCES quotes(id)
+jobs | jobs_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+jobs | jobs_dispatcher_id_fkey | FOREIGN KEY (dispatcher_id) REFERENCES users(id)
+jobs | jobs_pkey | PRIMARY KEY (id)
+jobs | jobs_quote_id_fkey | FOREIGN KEY (quote_id) REFERENCES quotes(id)
+jobs | jobs_quote_id_key | UNIQUE (quote_id)
+contracts | contracts_company_signed_by_fkey | FOREIGN KEY (company_signed_by) REFERENCES users(id)
+contracts | contracts_contract_number_key | UNIQUE (contract_number)
+contracts | contracts_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+contracts | contracts_pkey | PRIMARY KEY (id)
+contracts | contracts_quote_id_fkey | FOREIGN KEY (quote_id) REFERENCES quotes(id)
+job_status_history | job_status_history_changed_by_fkey | FOREIGN KEY (changed_by) REFERENCES users(id)
+job_status_history | job_status_history_job_id_fkey | FOREIGN KEY (job_id) REFERENCES jobs(id)
+job_status_history | job_status_history_pkey | PRIMARY KEY (id)
+jobs_crew | jobs_crew_job_id_fkey | FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+jobs_crew | jobs_crew_pkey | PRIMARY KEY (id)
+jobs_crew | jobs_crew_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id)
+jobs_crew | uq_jobs_crew_job_user | UNIQUE (job_id, user_id)
+invoices | invoices_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES users(id)
+invoices | invoices_invoice_number_key | UNIQUE (invoice_number)
+invoices | invoices_job_id_fkey | FOREIGN KEY (job_id) REFERENCES jobs(id)
+invoices | invoices_pkey | PRIMARY KEY (id)
+invoices | invoices_quote_id_fkey | FOREIGN KEY (quote_id) REFERENCES quotes(id)
+payment_webhooks | payment_webhooks_invoice_id_fkey | FOREIGN KEY (invoice_id) REFERENCES invoices(id)
+payment_webhooks | payment_webhooks_pkey | PRIMARY KEY (id)
+== INDEXES
+contact_messages | CREATE INDEX ix_contact_messages_id ON public.contact_messages USING btree (id)
+contact_messages | CREATE UNIQUE INDEX contact_messages_pkey ON public.contact_messages USING btree (id)
+contracts | CREATE INDEX ix_contracts_customer_id ON public.contracts USING btree (customer_id)
+contracts | CREATE INDEX ix_contracts_id ON public.contracts USING btree (id)
+contracts | CREATE UNIQUE INDEX contracts_contract_number_key ON public.contracts USING btree (contract_number)
+contracts | CREATE UNIQUE INDEX contracts_pkey ON public.contracts USING btree (id)
+contracts | CREATE UNIQUE INDEX ix_contracts_quote_id ON public.contracts USING btree (quote_id)
+contracts | CREATE UNIQUE INDEX ix_contracts_signing_token ON public.contracts USING btree (signing_token)
+invoices | CREATE INDEX ix_invoices_customer_id ON public.invoices USING btree (customer_id)
+invoices | CREATE INDEX ix_invoices_id ON public.invoices USING btree (id)
+invoices | CREATE INDEX ix_invoices_job_id ON public.invoices USING btree (job_id)
+invoices | CREATE INDEX ix_invoices_quote_id ON public.invoices USING btree (quote_id)
+invoices | CREATE UNIQUE INDEX invoices_invoice_number_key ON public.invoices USING btree (invoice_number)
+invoices | CREATE UNIQUE INDEX invoices_pkey ON public.invoices USING btree (id)
+job_status_history | CREATE INDEX ix_job_status_history_id ON public.job_status_history USING btree (id)
+job_status_history | CREATE INDEX ix_job_status_history_job_id ON public.job_status_history USING btree (job_id)
+job_status_history | CREATE UNIQUE INDEX job_status_history_pkey ON public.job_status_history USING btree (id)
+jobs | CREATE INDEX ix_jobs_customer_id ON public.jobs USING btree (customer_id)
+jobs | CREATE INDEX ix_jobs_id ON public.jobs USING btree (id)
+jobs | CREATE UNIQUE INDEX ix_jobs_tracking_token ON public.jobs USING btree (tracking_token)
+jobs | CREATE UNIQUE INDEX jobs_pkey ON public.jobs USING btree (id)
+jobs | CREATE UNIQUE INDEX jobs_quote_id_key ON public.jobs USING btree (quote_id)
+jobs_crew | CREATE INDEX ix_jobs_crew_id ON public.jobs_crew USING btree (id)
+jobs_crew | CREATE INDEX ix_jobs_crew_job_id ON public.jobs_crew USING btree (job_id)
+jobs_crew | CREATE INDEX ix_jobs_crew_user_id ON public.jobs_crew USING btree (user_id)
+jobs_crew | CREATE UNIQUE INDEX jobs_crew_pkey ON public.jobs_crew USING btree (id)
+jobs_crew | CREATE UNIQUE INDEX uq_jobs_crew_job_user ON public.jobs_crew USING btree (job_id, user_id)
+notifications | CREATE INDEX ix_notifications_id ON public.notifications USING btree (id)
+notifications | CREATE INDEX ix_notifications_user_id ON public.notifications USING btree (user_id)
+notifications | CREATE INDEX ix_notifications_user_read ON public.notifications USING btree (user_id, is_read)
+notifications | CREATE UNIQUE INDEX notifications_pkey ON public.notifications USING btree (id)
+password_reset_tokens | CREATE INDEX ix_password_reset_tokens_id ON public.password_reset_tokens USING btree (id)
+password_reset_tokens | CREATE INDEX ix_password_reset_tokens_token_hash ON public.password_reset_tokens USING btree (token_hash)
+password_reset_tokens | CREATE INDEX ix_password_reset_tokens_user_id ON public.password_reset_tokens USING btree (user_id)
+password_reset_tokens | CREATE UNIQUE INDEX password_reset_tokens_pkey ON public.password_reset_tokens USING btree (id)
+payment_webhooks | CREATE INDEX ix_payment_webhooks_id ON public.payment_webhooks USING btree (id)
+payment_webhooks | CREATE UNIQUE INDEX ix_payment_webhooks_webhook_id ON public.payment_webhooks USING btree (webhook_id)
+payment_webhooks | CREATE UNIQUE INDEX payment_webhooks_pkey ON public.payment_webhooks USING btree (id)
+quote_counter_offers | CREATE INDEX ix_quote_counter_offers_id ON public.quote_counter_offers USING btree (id)
+quote_counter_offers | CREATE INDEX ix_quote_counter_offers_offered_by ON public.quote_counter_offers USING btree (offered_by)
+quote_counter_offers | CREATE INDEX ix_quote_counter_offers_quote_id ON public.quote_counter_offers USING btree (quote_id)
+quote_counter_offers | CREATE UNIQUE INDEX quote_counter_offers_pkey ON public.quote_counter_offers USING btree (id)
+quote_requests | CREATE INDEX ix_quote_requests_customer_id ON public.quote_requests USING btree (customer_id)
+quote_requests | CREATE INDEX ix_quote_requests_id ON public.quote_requests USING btree (id)
+quote_requests | CREATE UNIQUE INDEX quote_requests_pkey ON public.quote_requests USING btree (id)
+quotes | CREATE INDEX ix_quotes_customer_id ON public.quotes USING btree (customer_id)
+quotes | CREATE INDEX ix_quotes_id ON public.quotes USING btree (id)
+quotes | CREATE UNIQUE INDEX ix_quotes_quote_request_id ON public.quotes USING btree (quote_request_id)
+quotes | CREATE UNIQUE INDEX quotes_pkey ON public.quotes USING btree (id)
+quotes | CREATE UNIQUE INDEX quotes_quote_number_key ON public.quotes USING btree (quote_number)
+support_tickets | CREATE INDEX ix_support_tickets_customer_id ON public.support_tickets USING btree (customer_id)
+support_tickets | CREATE INDEX ix_support_tickets_id ON public.support_tickets USING btree (id)
+support_tickets | CREATE UNIQUE INDEX support_tickets_pkey ON public.support_tickets USING btree (id)
+users | CREATE INDEX ix_users_id ON public.users USING btree (id)
+users | CREATE UNIQUE INDEX ix_users_email ON public.users USING btree (email)
+users | CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)
+== ENUM TYPES
+invoicestatus | draft,sent,paid,cancelled,overdue
+invoicetype | standard,cancellation
+jobstatus | confirmed,in_progress,completed,cancelled
+quoterequeststatus | pending,reviewed,quoted,counter_offered,accepted,rejected,expired
+userrole | customer,admin,dispatcher,crew,finance

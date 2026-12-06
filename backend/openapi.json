@@ -856,7 +856,7 @@
           "Quotes"
         ],
         "summary": "List Quotes",
-        "description": "Staff: every quote/request. Customers: their own. Each row is the union of\nQuoteRequestResponse and QuoteResponse (see QuoteListItem).",
+        "description": "Staff: every request. Customers: their own. Each row is the union of QuoteRequestResponse\nand QuoteResponse (see QuoteListItem).",
         "operationId": "list_quotes_quotes_get",
         "security": [
           {
@@ -1287,7 +1287,7 @@
             "schema": {
               "type": "string",
               "minLength": 16,
-              "maxLength": 64,
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9_\\-]+$",
               "title": "Token"
             }
@@ -1332,7 +1332,7 @@
             "schema": {
               "type": "string",
               "minLength": 16,
-              "maxLength": 64,
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9_\\-]+$",
               "title": "Token"
             }
@@ -1373,7 +1373,7 @@
             "schema": {
               "type": "string",
               "minLength": 16,
-              "maxLength": 64,
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9_\\-]+$",
               "title": "Token"
             }
@@ -1428,7 +1428,7 @@
             "schema": {
               "type": "string",
               "minLength": 16,
-              "maxLength": 64,
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9_\\-]+$",
               "title": "Token"
             }
@@ -1594,7 +1594,7 @@
             "schema": {
               "type": "string",
               "minLength": 8,
-              "maxLength": 64,
+              "maxLength": 100,
               "pattern": "^[A-Za-z0-9_\\-]+$",
               "title": "Token"
             }
@@ -2350,7 +2350,7 @@
           "Webhooks"
         ],
         "summary": "Mollie Webhook",
-        "description": "Mollie posts only a payment id. We never trust the request: the payment is re-fetched from\nMollie with our API key, validated against our records, and applied idempotently. Unknown ids get\n200 (Mollie recommends not revealing whether an id exists).",
+        "description": "Mollie posts only a payment id. The request is never trusted: the payment is re-fetched\nfrom Mollie with our API key, matched to the invoice named in its metadata, validated, and\napplied idempotently (payment_webhooks de-duplicates each payment/status pair). Unknown ids\nget 200 (Mollie recommends not revealing whether an id exists).",
         "operationId": "mollie_webhook_webhooks_mollie_post",
         "requestBody": {
           "content": {
@@ -2971,7 +2971,7 @@
           "Payroll"
         ],
         "summary": "Export Monthly Hours",
-        "description": "Hours per crew member per completed job, from actual start/completion timestamps.",
+        "description": "Hours per crew member per completed job. Start/finish times come from job_status_history\n(the in_progress and completed entries); the month is decided by the completion time.",
         "operationId": "export_monthly_hours_payroll_export__year___month__get",
         "security": [
           {

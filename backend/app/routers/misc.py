@@ -19,7 +19,8 @@ from app.config import get_settings
 from app.db import get_db, utcnow
 from app.deps import get_current_user, get_optional_user, is_staff, require_finance, require_staff
 from app.enums import JOB_ACTIVE_STATUSES, JobStatus, NotificationEntity, Role
-from app.models import ContactMessage, Job, JobCrewAssignment, Notification, SupportTicket, User
+from app.models import ContactMessage, Job, JobStatusHistory, Notification, SupportTicket, User
+from app.services.workflow import crew_ids_of
 from app.ratelimit import rate_limit
 from app.services import notifications as N
 
@@ -54,10 +55,10 @@ def liveness() -> S.HealthResponse:
 
 
 def _dash_job(j: Job) -> S.DashboardJob:
-    q = j.quote
-    return S.DashboardJob(id=j.id, customer_name=(q.contact_name if q and q.contact_name else j.customer.full_name),
+    req = j.quote.request if j.quote else None
+    return S.DashboardJob(id=j.id, customer_name=(req.contact_name if req and req.contact_name else j.customer.full_name),
                           status=j.status, scheduled_start=j.scheduled_start,
-                          address_from=q.address_from if q else None, address_to=q.address_to if q else None)
+                          address_from=req.address_from if req else None, address_to=req.address_to if req else None)
 
 
 @admin.get("/dashboard", response_model=S.DashboardResponse)
@@ -73,14 +74,12 @@ def dashboard(_: User = Depends(require_staff), db: Session = Depends(get_db)) -
     upcoming = db.scalars(select(Job).where(open_jobs, Job.scheduled_start >= day_end,
                                             Job.scheduled_start < day_end + timedelta(days=30))
                           .order_by(Job.scheduled_start).limit(100))
-    overdue = db.scalars(select(Job).where(Job.status.in_([JobStatus.SCHEDULED.value, JobStatus.CONFIRMED.value,
-                                                           JobStatus.PENDING.value, JobStatus.IN_PROGRESS.value]),
-                                           Job.scheduled_end.is_not(None), Job.scheduled_end < utcnow())
+    overdue = db.scalars(select(Job).where(open_jobs, Job.scheduled_end.is_not(None), Job.scheduled_end < utcnow())
                          .order_by(Job.scheduled_start).limit(100))
     total_active = db.scalar(select(func.count(Job.id)).where(open_jobs)) or 0
-    return S.DashboardResponse(today_jobs=[_dash_job(j) for j in today_jobs],
-                               upcoming_jobs=[_dash_job(j) for j in upcoming],
-                               overdue_jobs=[_dash_job(j) for j in overdue], total_active=total_active)
+    return S.DashboardResponse(today_jobs=[_dash_job(j) for j in today_jobs.unique()],
+                               upcoming_jobs=[_dash_job(j) for j in upcoming.unique()],
+                               overdue_jobs=[_dash_job(j) for j in overdue.unique()], total_active=total_active)
 
 
 # ─── Support ─────────────────────────────────────────────────
@@ -203,7 +202,6 @@ def mark_read(notification_id: int, user: User = Depends(get_current_user), db: 
         raise HTTPException(status_code=404, detail="Notification not found.")
     if not n.is_read:
         n.is_read = True
-        n.read_at = utcnow()
         db.commit()
     return n
 
@@ -211,7 +209,7 @@ def mark_read(notification_id: int, user: User = Depends(get_current_user), db: 
 @notifications.post("/read-all", response_model=S.MarkAllReadResponse)
 def mark_all_read(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> S.MarkAllReadResponse:
     res = db.execute(update(Notification).where(Notification.user_id == user.id, Notification.is_read.is_(False))
-                     .values(is_read=True, read_at=utcnow()))
+                     .values(is_read=True))
     db.commit()
     return S.MarkAllReadResponse(updated=res.rowcount or 0)
 
@@ -224,26 +222,37 @@ def mark_all_read(user: User = Depends(get_current_user), db: Session = Depends(
                               "description": "Per-job crew hours for the month (CSV, UTF-8)"}})
 def export_monthly_hours(year: int = Path(..., ge=2000, le=2100), month: int = Path(..., ge=1, le=12),
                          _: User = Depends(require_finance), db: Session = Depends(get_db)) -> Response:
-    """Hours per crew member per completed job, from actual start/completion timestamps."""
+    """Hours per crew member per completed job. Start/finish times come from job_status_history
+    (the in_progress and completed entries); the month is decided by the completion time."""
     tz = ZoneInfo(get_settings().BUSINESS_TIMEZONE)
     start = datetime(year, month, 1, tzinfo=tz)
     end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=tz)
-    rows = db.execute(
-        select(Job, User).join(JobCrewAssignment, JobCrewAssignment.job_id == Job.id)
-        .join(User, User.id == JobCrewAssignment.user_id)
-        .where(Job.status == JobStatus.COMPLETED.value, Job.started_at.is_not(None),
-               Job.completed_at >= start, Job.completed_at < end)
-        .order_by(User.full_name, Job.started_at)
+    completed = db.scalars(
+        select(JobStatusHistory).where(JobStatusHistory.status == JobStatus.COMPLETED.value,
+                                       JobStatusHistory.created_at >= start, JobStatusHistory.created_at < end)
     ).all()
+    lines: list[tuple[User, Job, datetime, datetime]] = []
+    for done in completed:
+        job = db.get(Job, done.job_id)
+        if job is None:
+            continue
+        started = next((h.created_at for h in reversed(job.history)
+                        if h.status == JobStatus.IN_PROGRESS.value and h.created_at <= done.created_at), None)
+        if started is None:
+            continue
+        crew = crew_ids_of(job)
+        users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(crew)))} if crew else {}
+        lines += [(users[uid], job, started, done.created_at) for uid in crew if uid in users]
+    lines.sort(key=lambda x: (x[0].full_name, x[2]))
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["crew_id", "crew_name", "job_id", "date", "started_at", "completed_at", "hours"])
     totals: dict[tuple[int, str], Decimal] = {}
-    for job, user in rows:
-        hours = Decimal((job.completed_at - job.started_at).total_seconds() / 3600).quantize(Decimal("0.01"))
-        w.writerow([user.id, _csv_safe(user.full_name), job.id, job.started_at.astimezone(tz).date().isoformat(),
-                    job.started_at.astimezone(tz).isoformat(timespec="minutes"),
-                    job.completed_at.astimezone(tz).isoformat(timespec="minutes"), f"{hours}"])
+    for user, job, started, finished in lines:
+        hours = Decimal((finished - started).total_seconds() / 3600).quantize(Decimal("0.01"))
+        w.writerow([user.id, _csv_safe(user.full_name), job.id, started.astimezone(tz).date().isoformat(),
+                    started.astimezone(tz).isoformat(timespec="minutes"),
+                    finished.astimezone(tz).isoformat(timespec="minutes"), f"{hours}"])
         totals[(user.id, user.full_name)] = totals.get((user.id, user.full_name), Decimal(0)) + hours
     w.writerow([])
     w.writerow(["crew_id", "crew_name", "total_hours"])

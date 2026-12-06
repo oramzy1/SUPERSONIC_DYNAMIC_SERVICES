@@ -1,6 +1,8 @@
-"""Central definitions of roles, statuses and allowed state transitions.
+"""Roles, statuses and allowed state transitions.
 
-String values match exactly what the frontend renders/compares against.
+The values are those of the legacy Postgres enum types shared with the previous backend
+(userrole, quoterequeststatus, jobstatus, invoicestatus, invoicetype). Never add a value
+here that the database enum does not contain: both backends must be able to read every row.
 """
 
 from __future__ import annotations
@@ -8,12 +10,12 @@ from __future__ import annotations
 from enum import StrEnum
 
 
-class Role(StrEnum):
+class Role(StrEnum):  # pg enum "userrole"
     CUSTOMER = "customer"
-    CREW = "crew"
-    DISPATCHER = "dispatcher"
-    FINANCE = "finance"
     ADMIN = "admin"
+    DISPATCHER = "dispatcher"
+    CREW = "crew"
+    FINANCE = "finance"
 
 
 STAFF_ROLES = frozenset({Role.ADMIN, Role.DISPATCHER, Role.FINANCE})
@@ -22,76 +24,71 @@ FINANCE_ROLES = frozenset({Role.ADMIN, Role.FINANCE})
 SELF_REGISTER_ROLES = frozenset({Role.CUSTOMER, Role.CREW})
 
 
-class QuoteStatus(StrEnum):
-    PENDING = "pending"  # request submitted, not yet priced
-    QUOTED = "quoted"  # priced by staff, awaiting customer
-    COUNTER_OFFERED = "counter_offered"  # negotiation in progress
+class QuoteStatus(StrEnum):  # pg enum "quoterequeststatus" (used by quote_requests and quotes)
+    PENDING = "pending"
+    REVIEWED = "reviewed"  # legacy value; never set by this backend
+    QUOTED = "quoted"
+    COUNTER_OFFERED = "counter_offered"
     ACCEPTED = "accepted"
     REJECTED = "rejected"
+    EXPIRED = "expired"
 
 
-QUOTE_OPEN_STATUSES = frozenset({QuoteStatus.PENDING, QuoteStatus.QUOTED, QuoteStatus.COUNTER_OFFERED})
+QUOTE_OPEN_STATUSES = frozenset({QuoteStatus.PENDING, QuoteStatus.REVIEWED, QuoteStatus.QUOTED,
+                                 QuoteStatus.COUNTER_OFFERED})
 
 
 class OfferParty(StrEnum):
+    """Derived from the offerer's role (the legacy table has no party column)."""
+
     CUSTOMER = "customer"
     COMPANY = "company"
 
 
-class ContractStatus(StrEnum):
+class ContractStatus(StrEnum):  # contracts.status is a plain varchar
     SENT = "sent"
     CUSTOMER_SIGNED = "customer_signed"
-    SIGNED = "signed"  # fully executed (customer + company)
+    SIGNED = "signed"
     DECLINED = "declined"
     EXPIRED = "expired"
 
 
-CONTRACT_TRANSITIONS: dict[ContractStatus, frozenset[ContractStatus]] = {
-    ContractStatus.SENT: frozenset({ContractStatus.CUSTOMER_SIGNED, ContractStatus.DECLINED, ContractStatus.EXPIRED}),
-    ContractStatus.CUSTOMER_SIGNED: frozenset({ContractStatus.SIGNED}),
-    ContractStatus.SIGNED: frozenset(),
-    ContractStatus.DECLINED: frozenset(),
-    ContractStatus.EXPIRED: frozenset(),
-}
-
-
-class JobStatus(StrEnum):
-    PENDING = "pending"  # created on quote acceptance, contract not fully signed yet
-    CONFIRMED = "confirmed"  # contract fully signed
-    SCHEDULED = "scheduled"  # date/crew planned
+class JobStatus(StrEnum):  # pg enum "jobstatus"
+    CONFIRMED = "confirmed"  # created when the quote is accepted
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
 
 
-JOB_ACTIVE_STATUSES = frozenset({JobStatus.PENDING, JobStatus.CONFIRMED, JobStatus.SCHEDULED, JobStatus.IN_PROGRESS})
+JOB_ACTIVE_STATUSES = frozenset({JobStatus.CONFIRMED, JobStatus.IN_PROGRESS})
 
 JOB_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.PENDING: frozenset({JobStatus.CONFIRMED, JobStatus.SCHEDULED, JobStatus.IN_PROGRESS, JobStatus.CANCELLED}),
-    JobStatus.CONFIRMED: frozenset({JobStatus.SCHEDULED, JobStatus.IN_PROGRESS, JobStatus.CANCELLED}),
-    JobStatus.SCHEDULED: frozenset({JobStatus.IN_PROGRESS, JobStatus.CANCELLED}),
+    JobStatus.CONFIRMED: frozenset({JobStatus.IN_PROGRESS, JobStatus.CANCELLED}),
     JobStatus.IN_PROGRESS: frozenset({JobStatus.COMPLETED, JobStatus.CANCELLED}),
     JobStatus.COMPLETED: frozenset(),
     JobStatus.CANCELLED: frozenset(),
 }
 
 
-class InvoiceStatus(StrEnum):
-    PENDING = "pending"
+class InvoiceStatus(StrEnum):  # pg enum "invoicestatus"
+    DRAFT = "draft"
+    SENT = "sent"
     PAID = "paid"
-    OVERDUE = "overdue"  # derived at read time from due_date; never stored
     CANCELLED = "cancelled"
+    OVERDUE = "overdue"
 
 
-PAYABLE_INVOICE_STATUSES = frozenset({InvoiceStatus.PENDING, InvoiceStatus.OVERDUE})
+# "draft" is what the frontend's Pay button expects for a new invoice.
+PAYABLE_INVOICE_STATUSES = frozenset({InvoiceStatus.DRAFT, InvoiceStatus.SENT, InvoiceStatus.OVERDUE})
 
 
-class InvoiceType(StrEnum):
-    FINAL = "final"
+class InvoiceType(StrEnum):  # pg enum "invoicetype"
+    STANDARD = "standard"
+    CANCELLATION = "cancellation"
 
 
 class PaymentStatus(StrEnum):
-    """Mirrors Mollie payment statuses."""
+    """Mollie payment statuses (stored in payment_webhooks.status, a varchar)."""
 
     OPEN = "open"
     PENDING = "pending"
@@ -102,18 +99,9 @@ class PaymentStatus(StrEnum):
     FAILED = "failed"
 
 
-PAYMENT_FINAL_STATUSES = frozenset({PaymentStatus.PAID, PaymentStatus.CANCELED, PaymentStatus.EXPIRED, PaymentStatus.FAILED})
-
-
 class UploadPurpose(StrEnum):
-    QUOTE_MEDIA = "quote_media"  # quote videos and profile images share the generic endpoint
+    QUOTE_MEDIA = "quote_media"
     JOB_PHOTO = "job_photo"
-
-
-class OutboxStatus(StrEnum):
-    PENDING = "pending"
-    DONE = "done"
-    FAILED = "failed"
 
 
 class NotificationEntity(StrEnum):

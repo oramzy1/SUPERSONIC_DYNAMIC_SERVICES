@@ -15,9 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.config import get_settings
 from app.db import session_factory
-from app.observability import RequestContextMiddleware, configure_logging, install_error_handlers
+from app.observability import (
+    RequestContextMiddleware,
+    UnhandledErrorMiddleware,
+    configure_logging,
+    install_error_handlers,
+)
 from app.routers import account, auth, contracts, invoices, jobs, misc, quotes, uploads
-from app.services.outbox import OutboxWorker
+from app.services.accounting_sync import AccountingWorker
 
 logger = logging.getLogger("sds")
 
@@ -25,9 +30,9 @@ logger = logging.getLogger("sds")
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     s = get_settings()
-    worker: OutboxWorker | None = None
-    if s.WORKER_ENABLED and s.APP_ENV != "test":
-        worker = OutboxWorker(session_factory(), s.WORKER_POLL_SECONDS)
+    worker: AccountingWorker | None = None
+    if s.WORKER_ENABLED and s.APP_ENV != "test" and s.ACCOUNTING_PROVIDER != "disabled":
+        worker = AccountingWorker(session_factory(), s.WORKER_POLL_SECONDS)
         worker.start()
     logger.info("startup", extra={"extra_fields": {"env": s.APP_ENV, "version": __version__,
                                                    "payments": s.PAYMENT_PROVIDER,
@@ -50,6 +55,9 @@ def create_app() -> FastAPI:
         docs_url="/docs" if not s.is_production else None,
         redoc_url=None,
     )
+    # Starlette wraps in reverse order: the first added is innermost. Errors are converted to
+    # responses inside CORS so error responses still carry CORS headers.
+    app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=s.cors_origins,

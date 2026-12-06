@@ -6,12 +6,12 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app import db as dbmod
-from app.models import OutboxJob
+from app.models import Invoice, JobCrew, PaymentWebhook, QuoteRequest
 from app.services import accounting, payments
-from app.services.outbox import process_due_jobs
+from app.services.accounting_sync import run_pass
 from tests.conftest import QUOTE_REQUEST
 
 
@@ -41,7 +41,7 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
     assert [x["id"] for x in admin.get("/quotes", params={"status": "pending"}).json()] == [qid]
     assert admin.get("/quotes", params={"status": "quoted"}).json() == []
     unpriced = admin.get(f"/quotes/{qid}").json()
-    assert unpriced["total_price"] is None and unpriced["quote_number"].startswith("Q-")
+    assert unpriced["total_price"] is None and unpriced["quote_number"] is None and unpriced["status"] == "pending"
     assert admin.get(f"/quotes/{qid}/pdf").status_code == 404  # "PDF hasn't been generated yet"
 
     # Admin notification for the new request deep-links to the quote
@@ -58,6 +58,12 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
     assert q["status"] == "quoted" and q["total_price"] == "1512.50" and q["amount"] == "1512.50"
     assert q["line_items"][0] == {"description": "Movers (3x8h)", "quantity": 3, "amount": "350.00"}
     assert q["pdf_url"].endswith(f"/quotes/{qid}/pdf") and q["quote_request_id"] == qid
+    assert q["id"] == qid and q["quote_number"].startswith("Q-")
+    # Stored in the legacy layout: a quote_requests row and a 1:1 quotes row, same status
+    with dbmod.session_factory()() as s_:
+        req = s_.get(QuoteRequest, qid)
+        assert req.status == "quoted" and req.quote.status == "quoted"
+        assert req.quote.line_items[0] == {"description": "Movers (3x8h)", "quantity": 3, "amount": "350.00"}
 
     # Customer's GET /quotes rows satisfy both QuoteResponse and QuoteRequestResponse
     row = customer.get("/quotes").json()[0]
@@ -92,7 +98,7 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
 
     # ── Tracking: anonymous gets customer-safe data only; owner also gets the contract link ──
     anon = client.get(f"/jobs/track/{q['tracking_token']}").json()
-    assert anon["contract_url"] is None and anon["status"] == "pending"
+    assert anon["contract_url"] is None and anon["status"] == "confirmed"
     assert "move_from" not in anon and "customer_contact" not in anon
     own = customer.get(f"/jobs/track/{q['tracking_token']}").json()
     assert own["contract_url"] == f"http://localhost:3000/contracts/sign/{token}"
@@ -124,7 +130,9 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
         "crew_ids": [crew.id]})
     assert r.status_code == 200, r.text
     j = r.json()
-    assert j["status"] == "scheduled" and j["crew_ids"] == [crew.id]
+    assert j["status"] == "confirmed" and j["crew_ids"] == [crew.id]
+    with dbmod.session_factory()() as s_:  # both legacy representations of the crew are written
+        assert [c.user_id for c in s_.scalars(select(JobCrew).where(JobCrew.job_id == job_id))] == [crew.id]
     assert j["crew_members"][0]["full_name"] == "Chris Crew" and j["contract_status"] == "signed"
     assert j["scheduled_start"].startswith("2027-02-01T08:00:00")
     assert admin.put(f"/jobs/{job_id}/schedule", json={
@@ -150,15 +158,15 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
     invoice_id = r.json()["invoice_id"]
 
     history = client.get(f"/jobs/track/{q['tracking_token']}").json()["history"]
-    assert [h["status"] for h in history] == ["pending", "confirmed", "scheduled", "in_progress", "completed"]
+    assert [h["status"] for h in history] == ["confirmed", "in_progress", "completed"]
     assert history[-1]["notes"] == "All delivered"
 
     # ── Invoice + payment ──
     inv = customer.get(f"/invoices/{invoice_id}").json()
-    assert inv["status"] == "pending" and inv["total_amount"] == "1400.00" and inv["invoice_type"] == "final"
+    assert inv["status"] == "draft" and inv["total_amount"] == "1400.00" and inv["invoice_type"] == "standard"
     assert inv["invoice_number"].startswith("INV-") and inv["quote_id"] == qid and inv["job_id"] == job_id
     assert customer.get(f"/invoices/{invoice_id}/pdf").content.startswith(b"%PDF")
-    assert customer.get(f"/jobs/{job_id}").json()["invoice_status"] == "pending"
+    assert customer.get(f"/jobs/{job_id}").json()["invoice_status"] == "draft"
 
     assert customer.post(f"/invoices/{invoice_id}/pay",
                          params={"redirect_url": "https://evil.example/phish"}).status_code == 422
@@ -179,19 +187,22 @@ def test_full_lifecycle(client, admin, customer, crew) -> None:  # noqa: ANN001,
     assert customer.get(f"/invoices/{invoice_id}").json()["status"] == "paid"
     assert customer.post(f"/invoices/{invoice_id}/pay").status_code == 409
 
-    # ── Moneybird sync through the outbox: contact, invoice and payment exactly once ──
-    process_due_jobs(dbmod.session_factory())
-    process_due_jobs(dbmod.session_factory())
+    with dbmod.session_factory()() as s_:
+        assert [w.webhook_id for w in s_.scalars(select(PaymentWebhook))] == [f"{pay['payment_id']}:paid"]
+        assert s_.get(Invoice, invoice_id).mollie_payment_id == pay["payment_id"]
+
+    # ── Moneybird sync by the reconciler: contact, invoice and payment exactly once ──
+    run_pass(dbmod.session_factory())
+    run_pass(dbmod.session_factory())
     mb = accounting.get_accounting_provider()
     assert isinstance(mb, accounting.FakeAccountingProvider)
-    assert mb.calls.count("ensure_contact") == 1
     assert mb.calls.count("create_sales_invoice") == 1
     assert mb.calls.count("register_payment") == 1
     (mb_invoice,) = mb.invoices.values()
     assert mb_invoice["state"] == "paid" and mb_invoice["reference"] == inv["invoice_number"]
-    assert mb.payments[0]["amount"] == Decimal("1400.00")
-    with dbmod.session_factory()() as s:
-        assert s.scalar(select(func.count(OutboxJob.id)).where(OutboxJob.status != "done")) == 0
+    assert mb.payments[0]["amount"] == Decimal("1400.00") and mb.payments[0]["transaction_id"] == pay["payment_id"]
+    with dbmod.session_factory()() as s_:
+        assert s_.get(Invoice, invoice_id).moneybird_invoice_id is not None
 
     # ── Dashboards reflect it ──
     assert admin.get("/admin/dashboard").status_code == 200

@@ -1,14 +1,7 @@
-"""Health, CORS, support, contact, notifications, negotiation edge cases, migrations."""
+"""Health, CORS, support, contact, notifications, negotiation edge cases."""
 
 from __future__ import annotations
 
-from alembic import command
-from alembic.autogenerate import compare_metadata
-from alembic.config import Config
-from alembic.migration import MigrationContext
-from sqlalchemy import create_engine
-
-from app.db import Base
 from tests.conftest import QUOTE_REQUEST, Actor
 
 
@@ -107,21 +100,42 @@ def test_dispatcher_listing_and_job_cancel(client, admin, customer) -> None:  # 
     qid = customer.post("/quotes/request", json=QUOTE_REQUEST).json()["id"]
     admin.post(f"/quotes/{qid}/generate-quote", json={"amount": 800})
     job = customer.post(f"/quotes/{qid}/accept").json()["job_id"]
-    assert [j["id"] for j in dispatcher.get("/jobs", params={"status": "pending"}).json()] == [job]
+    assert [j["id"] for j in dispatcher.get("/jobs", params={"status": "confirmed"}).json()] == [job]
+    assert dispatcher.get("/jobs", params={"status": "scheduled"}).json() == []  # not a legacy status
     assert dispatcher.post(f"/jobs/{job}/cancel").json()["status"] == "cancelled"
     assert dispatcher.post(f"/jobs/{job}/cancel").status_code == 409
 
 
-def test_migrations_match_models(tmp_path) -> None:  # noqa: ANN001
-    url = f"sqlite:///{(tmp_path / 'mig.db').as_posix()}"
-    engine = create_engine(url)
-    cfg = Config("alembic.ini")
-    with engine.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "head")
-    with engine.connect() as conn:
-        diff = compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
-    assert diff == []
-    with engine.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "base")
+def test_error_responses_carry_cors_headers(client) -> None:  # noqa: ANN001
+    from app.main import app
+
+    if not any(getattr(r, "path", "") == "/__test_boom" for r in app.routes):
+        @app.get("/__test_boom", include_in_schema=False)
+        def _boom() -> None:
+            raise RuntimeError("boom")
+
+    from fastapi.testclient import TestClient
+
+    r = TestClient(app, raise_server_exceptions=False).get("/__test_boom", headers={"Origin": "http://localhost:3000"})
+    assert r.status_code == 500
+    assert r.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert r.json()["request_id"] == r.headers["x-request-id"] != "-"
+
+
+def test_legacy_bcrypt_password_is_accepted_and_upgraded(client) -> None:  # noqa: ANN001
+    import bcrypt
+
+    from app import db as dbmod
+    from app.models import User
+
+    with dbmod.session_factory()() as s:
+        u = User(email="legacy@example.com", full_name="Legacy User", role="customer",
+                 password_hash=bcrypt.hashpw(b"old-password-1", bcrypt.gensalt()).decode())
+        s.add(u)
+        s.commit()
+        uid = u.id
+    assert client.post("/auth/login", json={"email": "legacy@example.com", "password": "wrong-pass"}).status_code == 400
+    assert client.post("/auth/login", json={"email": "legacy@example.com", "password": "old-password-1"}).status_code == 200
+    with dbmod.session_factory()() as s:
+        assert s.get(User, uid).password_hash.startswith("$argon2id$")
+    assert client.post("/auth/login", json={"email": "legacy@example.com", "password": "old-password-1"}).status_code == 200

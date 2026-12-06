@@ -1,4 +1,12 @@
-"""Business workflows spanning several records. Callers own the transaction (commit once)."""
+"""Business workflows spanning several records. Callers own the transaction (commit once).
+
+Data model notes (legacy schema):
+* quote_requests (what the customer asked) and quotes (the priced offer) are separate rows,
+  1:1 via quotes.quote_request_id. The API always identifies a quote by its REQUEST id.
+* Counter-offer "party" is derived from the offerer's role.
+* Contract terms are frozen in contracts.terms_snapshot (JSON text); its SHA-256 is the
+  document fingerprint shown on the PDF.
+"""
 
 from __future__ import annotations
 
@@ -23,94 +31,118 @@ from app.enums import (
     QuoteStatus,
     Role,
 )
-from app.models import Contract, Invoice, Job, JobStatusHistory, Quote, User
+from app.models import Contract, Invoice, Job, JobStatusHistory, Quote, QuoteRequest, User
 from app.security import new_opaque_token
 from app.services import notifications as N
-from app.services import outbox
 
 TERMS_VERSION = "2026-01"
+CONSENT_TEXT = ("I have reviewed the contract above and consent to sign it electronically, agreeing to the "
+                "terms and conditions.")
 
 
 def conflict(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
-def assign_number(prefix: str, obj_id: int, created_year: int) -> str:
-    return f"{prefix}-{created_year}-{obj_id:06d}"
+def number(prefix: str, ref_id: int) -> str:
+    return f"{prefix}-{utcnow().year}-{ref_id:06d}"
+
+
+def set_quote_status(req: QuoteRequest, value: QuoteStatus) -> None:
+    """quote_requests.status and quotes.status are kept identical."""
+    req.status = value.value
+    if req.quote is not None:
+        req.quote.status = value.value
 
 
 # ─── Quotes ──────────────────────────────────────────────────
 
 
-def latest_offer_party(q: Quote) -> str | None:
-    return q.counter_offers[-1].party if q.counter_offers else None
+def party_of(user: User | None) -> OfferParty:
+    return OfferParty.CUSTOMER if user is None or user.role == Role.CUSTOMER.value else OfferParty.COMPANY
 
 
-def ensure_not_expired(q: Quote) -> None:
-    if q.status == QuoteStatus.QUOTED.value and q.valid_until and q.valid_until < utcnow():
+def latest_offer_party(q: Quote | None) -> OfferParty | None:
+    if q is None or not q.counter_offers:
+        return None
+    return party_of(q.counter_offers[-1].offerer)
+
+
+def ensure_not_expired(req: QuoteRequest) -> None:
+    q = req.quote
+    if req.status == QuoteStatus.EXPIRED.value or (
+            req.status == QuoteStatus.QUOTED.value and q is not None and q.valid_until < utcnow()):
         raise conflict("This quote has expired. Please request a new quote.")
 
 
 def agreed_amount(q: Quote) -> Decimal:
     if q.status == QuoteStatus.COUNTER_OFFERED.value and q.counter_offers:
         return q.counter_offers[-1].amount
-    assert q.amount is not None
-    return q.amount
+    return q.total_price
 
 
 def contract_fingerprint(c: Contract) -> str:
-    doc = {
-        "contract_number": c.contract_number, "customer_name": c.customer_name, "customer_email": c.customer_email,
-        "service_type": c.service_type, "additional_services": c.additional_services or [],
-        "address_from": c.address_from, "address_to": c.address_to,
-        "move_date": c.move_date.isoformat() if c.move_date else None,
-        "delivery_date": c.delivery_date.isoformat() if c.delivery_date else None,
-        "amount": f"{c.amount:.2f}", "terms_version": c.terms_version,
-    }
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(c.terms_snapshot.encode("utf-8")).hexdigest()
 
 
-def accept_quote(db: Session, q: Quote, actor: User) -> tuple[Contract, Job]:
+def contract_terms(c: Contract) -> dict:
+    try:
+        return json.loads(c.terms_snapshot)
+    except (TypeError, ValueError):
+        return {"text": c.terms_snapshot}
+
+
+def accept_quote(db: Session, req: QuoteRequest, actor: User) -> tuple[Contract, Job]:
     s = get_settings()
-    now = utcnow()
+    q = req.quote
+    assert q is not None
     amount = agreed_amount(q)
-    q.amount = amount
-    q.status = QuoteStatus.ACCEPTED.value
-    q.accepted_at = now
-    q.accepted_by_id = actor.id
-
-    customer = q.customer
+    q.total_price = amount
+    set_quote_status(req, QuoteStatus.ACCEPTED)
+    customer = req.customer
+    now = utcnow()
+    snapshot = {
+        "terms_version": TERMS_VERSION,
+        "terms_url": f"{s.APP_ORIGIN}/terms",
+        "company": s.COMPANY_NAME,
+        "quote_number": q.quote_number,
+        "customer_name": req.contact_name or customer.full_name,
+        "customer_email": req.contact_email or customer.email,
+        "service_type": req.move_type,
+        "additional_services": list(req.additional_services or []),
+        "address_from": req.address_from,
+        "address_to": req.address_to,
+        "move_date": req.move_date.isoformat() if req.move_date else None,
+        "delivery_date": req.delivery_date.isoformat() if req.delivery_date else None,
+        "amount": f"{amount:.2f}",
+        "currency": s.CURRENCY,
+        "consent_text": CONSENT_TEXT,
+        "accepted_at": now.isoformat(),
+    }
     contract = Contract(
-        quote_id=q.id, customer_id=q.customer_id, signing_token=new_opaque_token(24),
-        status=ContractStatus.SENT.value,
-        customer_name=q.contact_name or customer.full_name, customer_email=q.contact_email or customer.email,
-        service_type=q.move_type, additional_services=list(q.additional_services or []),
-        address_from=q.address_from, address_to=q.address_to, move_date=q.move_date, delivery_date=q.delivery_date,
-        amount=amount, valid_until=now + timedelta(days=s.CONTRACT_VALID_DAYS), terms_version=TERMS_VERSION,
-        document_sha256="pending",
+        quote_id=q.id, customer_id=req.customer_id, contract_number=number("C", req.id),
+        status=ContractStatus.SENT.value, customer_name=snapshot["customer_name"],
+        customer_email=snapshot["customer_email"], service_type=req.move_type,
+        additional_services=snapshot["additional_services"], move_date=req.move_date,
+        delivery_date=req.delivery_date, amount=amount,
+        terms_snapshot=json.dumps(snapshot, sort_keys=True, separators=(",", ":")),
+        valid_until=now + timedelta(days=s.CONTRACT_VALID_DAYS), signing_token=new_opaque_token(24),
     )
-    db.add(contract)
-    job = Job(quote_id=q.id, customer_id=q.customer_id, status=JobStatus.PENDING.value,
-              tracking_token=new_opaque_token(16))
-    db.add(job)
+    job = Job(quote_id=q.id, customer_id=req.customer_id, status=JobStatus.CONFIRMED.value,
+              tracking_token=new_opaque_token(16), crew_ids=[], photos=[])
+    db.add_all([contract, job])
     db.flush()
-    contract.contract_number = assign_number("C", contract.id, now.year)
-    contract.document_sha256 = contract_fingerprint(contract)
-    job.history.append(JobStatusHistory(status=JobStatus.PENDING.value, notes="Job created from accepted quote",
-                                        changed_by_id=actor.id))
-    q.contract = contract
-    q.job = job
-    N.notify(db, [q.customer_id], type="alert", title=f"Contract {contract.contract_number} ready to sign",
+    db.add(JobStatusHistory(job_id=job.id, status=JobStatus.CONFIRMED.value, changed_by=actor.id,
+                            notes="Job created from accepted quote"))
+    N.notify(db, [req.customer_id], type="alert", title=f"Contract {contract.contract_number} ready to sign",
              message="Your quote was accepted. Please review and sign the contract.",
-             entity_type=NotificationEntity.QUOTE, entity_id=q.id)
+             entity_type=NotificationEntity.QUOTE, entity_id=req.id)
     N.notify_staff(db, exclude=actor.id, type="success", title=f"Quote {q.quote_number} accepted",
                    message=f"Agreed amount EUR {amount:.2f}. Contract sent for signing.",
-                   entity_type=NotificationEntity.QUOTE, entity_id=q.id)
+                   entity_type=NotificationEntity.QUOTE, entity_id=req.id)
+    db.flush()
+    db.refresh(q)
     return contract, job
-
-
-def actor_party(user: User) -> OfferParty:
-    return OfferParty.CUSTOMER if user.role == Role.CUSTOMER.value else OfferParty.COMPANY
 
 
 # ─── Contracts ───────────────────────────────────────────────
@@ -127,24 +159,22 @@ def refresh_contract_expiry(c: Contract) -> bool:
 # ─── Jobs ────────────────────────────────────────────────────
 
 
-def transition_job(db: Session, job: Job, new: JobStatus, actor: User | None, notes: str | None = None) -> None:
+def crew_ids_of(job: Job) -> list[int]:
+    ids = [link.user_id for link in job.crew_links]
+    return ids or [int(i) for i in (job.crew_ids or [])]
+
+
+def transition_job(db: Session, job: Job, new: JobStatus, actor_id: int, notes: str | None = None) -> None:
     current = JobStatus(job.status)
     if new == current:
         return
     if new not in JOB_TRANSITIONS[current]:
         raise conflict(f"Cannot change job status from '{current.value}' to '{new.value}'.")
-    now = utcnow()
     job.status = new.value
-    if new == JobStatus.IN_PROGRESS:
-        job.started_at = now
-    elif new == JobStatus.COMPLETED:
-        job.completed_at = now
-    elif new == JobStatus.CANCELLED:
-        job.cancelled_at = now
-    job.history.append(JobStatusHistory(status=new.value, notes=notes, changed_by_id=actor.id if actor else None))
+    if new == JobStatus.CANCELLED:
+        job.cancelled_at = utcnow()
+    db.add(JobStatusHistory(job_id=job.id, status=new.value, changed_by=actor_id, notes=notes))
     titles = {
-        JobStatus.CONFIRMED: "Your move is confirmed",
-        JobStatus.SCHEDULED: "Your move has been scheduled",
         JobStatus.IN_PROGRESS: "Your move has started",
         JobStatus.COMPLETED: "Your move is completed",
         JobStatus.CANCELLED: "Your move was cancelled",
@@ -155,26 +185,25 @@ def transition_job(db: Session, job: Job, new: JobStatus, actor: User | None, no
                  entity_type=NotificationEntity.JOB, entity_id=job.id)
     if new == JobStatus.COMPLETED:
         create_final_invoice(db, job)
+    db.flush()
+    db.refresh(job)
 
 
 def create_final_invoice(db: Session, job: Job) -> Invoice:
-    existing = next((i for i in job.invoices if i.invoice_type == InvoiceType.FINAL.value), None)
+    existing = next((i for i in job.invoices if i.invoice_type == InvoiceType.STANDARD.value
+                     and i.status != InvoiceStatus.CANCELLED.value), None)
     if existing:
         return existing
-    s = get_settings()
     q = job.quote
-    amount = q.contract.amount if q.contract else q.amount
-    if amount is None:
-        raise conflict("Cannot invoice a job without an agreed price.")
-    now = utcnow()
-    inv = Invoice(customer_id=job.customer_id, job_id=job.id, quote_id=q.id, invoice_type=InvoiceType.FINAL.value,
-                  status=InvoiceStatus.PENDING.value, total_amount=amount, currency=s.CURRENCY,
-                  due_date=(now + timedelta(days=s.INVOICE_DUE_DAYS)).date())
+    amount = q.contract.amount if q.contract else q.total_price
+    inv = Invoice(customer_id=job.customer_id, job_id=job.id, quote_id=q.id, invoice_type=InvoiceType.STANDARD.value,
+                  status=InvoiceStatus.DRAFT.value, total_amount=amount, invoice_number=number("INV", job.id))
     db.add(inv)
     db.flush()
-    inv.invoice_number = assign_number("INV", inv.id, now.year)
-    job.invoices.append(inv)
-    outbox.enqueue(db, outbox.SYNC_INVOICE, f"mb-invoice-{inv.id}", {"invoice_id": inv.id})
+    # Moneybird: picked up by the accounting reconciler (any invoice without moneybird_invoice_id).
+    from app.services import accounting_sync
+
+    accounting_sync.kick()
     N.notify(db, [job.customer_id], type="alert", title=f"Invoice {inv.invoice_number} is ready",
              message=f"Amount due: EUR {amount:.2f}", entity_type=NotificationEntity.INVOICE, entity_id=inv.id)
     N.notify_staff(db, roles=(Role.ADMIN, Role.FINANCE), type="info", title=f"Invoice {inv.invoice_number} issued",

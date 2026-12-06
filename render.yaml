@@ -1,4 +1,5 @@
 # Render Blueprint for the Supersonic Dynamic Services API (backend/ only; the frontend is deployed separately).
+# No migration step: the API uses the existing (legacy) database schema unchanged.
 # Secrets use `sync: false`: Render asks for them in the dashboard and never stores them in this file.
 services:
   - type: web
@@ -8,7 +9,6 @@ services:
     region: frankfurt
     plan: starter
     buildCommand: pip install -r requirements.txt
-    preDeployCommand: alembic upgrade head
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*' --no-access-log
     healthCheckPath: /health
     autoDeploy: true
@@ -21,6 +21,8 @@ services:
         value: INFO
       - key: STORAGE_BACKEND
         value: s3
+      - key: OBJECT_STORAGE_REGION
+        value: auto
       - key: PAYMENT_PROVIDER
         value: mollie
       - key: ACCOUNTING_PROVIDER
@@ -39,9 +41,9 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: JWT_REFRESH_TOKEN_TTL
+        value: "604800"
       - key: OBJECT_STORAGE_ENDPOINT
-        sync: false
-      - key: OBJECT_STORAGE_REGION
         sync: false
       - key: OBJECT_STORAGE_BUCKET
         sync: false

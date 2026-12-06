@@ -117,6 +117,41 @@ class RequestContextMiddleware:
             request_id_var.reset(token)
 
 
+class UnhandledErrorMiddleware:
+    """Innermost middleware: turns an unhandled exception into a JSON 500 *inside* the CORS
+    middleware, so the browser receives Access-Control-Allow-Origin on errors too. Without this,
+    Starlette answers crashes from its outermost layer and the browser reports a misleading
+    CORS error instead of the 500."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.logger = logging.getLogger("sds.errors")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if started:  # headers already sent; nothing sensible left to do
+                raise
+            rid = (scope.get("state") or {}).get("request_id") or request_id_var.get()
+            self.logger.exception("unhandled error",
+                                  extra={"extra_fields": {"path": scope.get("path"), "request_id": rid}})
+            # X-Request-ID is added by RequestContextMiddleware.
+            response = JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500)
+            await response(scope, receive, send)
+
+
 def install_error_handlers(app: FastAPI) -> None:
     logger = logging.getLogger("sds.errors")
 
@@ -134,5 +169,4 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         rid = getattr(request.state, "request_id", None) or request_id_var.get()
         logger.exception("unhandled error", extra={"extra_fields": {"path": request.url.path, "request_id": rid}})
-        return JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500,
-                            headers={"X-Request-ID": rid})
+        return JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500)

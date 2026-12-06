@@ -1,4 +1,4 @@
-"""Upload signing, Mollie webhook robustness and Moneybird outbox retries."""
+"""Upload signing, Mollie webhook robustness and Moneybird reconciler retries."""
 
 from __future__ import annotations
 
@@ -6,13 +6,10 @@ import hashlib
 import hmac
 from decimal import Decimal
 
-from sqlalchemy import select
-
 from app import db as dbmod
 from app.config import get_settings
-from app.models import Invoice, OutboxJob
-from app.services import accounting, payments
-from app.services.outbox import process_due_jobs
+from app.models import Invoice
+from app.services import accounting, accounting_sync, payments
 from tests.conftest import QUOTE_REQUEST
 
 # ─── Uploads ─────────────────────────────────────────────────
@@ -83,7 +80,7 @@ def test_webhook_out_of_order_and_unknown(client, admin, customer, crew) -> None
     assert client.post("/webhooks/mollie", data={"id": "tr_unknown"}).status_code == 200
     assert client.post("/webhooks/mollie", data={}).status_code == 400
     # Browser redirect alone never marks anything paid; the webhook re-fetches the payment.
-    assert customer.get(f"/invoices/{inv}").json()["status"] == "pending"
+    assert customer.get(f"/invoices/{inv}").json()["status"] == "draft"
     fake.set_status(pid, "paid")  # type: ignore[attr-defined]
     assert client.post("/webhooks/mollie", json={"id": pid}).status_code == 200  # JSON body also accepted
     fake.set_status(pid, "failed")  # type: ignore[attr-defined]  # late/out-of-order event
@@ -96,7 +93,7 @@ def test_webhook_amount_mismatch_is_not_applied(client, admin, customer, crew) -
     fake = payments.get_payment_provider()
     fake.set_status(pid, "paid", amount=Decimal("1.00"))  # type: ignore[attr-defined]
     assert client.post("/webhooks/mollie", data={"id": pid}).status_code == 200
-    assert customer.get(f"/invoices/{inv}").json()["status"] == "pending"
+    assert customer.get(f"/invoices/{inv}").json()["status"] == "draft"
 
 
 def test_webhook_signature_when_configured(client, admin, customer, crew, monkeypatch) -> None:  # noqa: ANN001
@@ -122,22 +119,36 @@ def test_failed_payment_can_be_retried(client, admin, customer, crew) -> None:  
     assert second != pid
 
 
-# ─── Outbox ──────────────────────────────────────────────────
+# ─── Moneybird reconciler ────────────────────────────────────
 
 
-def test_outbox_retries_transient_failures_without_duplicates(client, admin, customer, crew) -> None:  # noqa: ANN001
+def test_reconciler_retries_transient_failures_without_duplicates(client, admin, customer, crew) -> None:  # noqa: ANN001
     inv, pid = _invoice_with_payment(admin, customer, crew)
     mb = accounting.get_accounting_provider()
     mb.fail_next = 1  # type: ignore[attr-defined]
     factory = dbmod.session_factory()
-    process_due_jobs(factory)
+    assert accounting_sync.run_pass(factory) == 0  # outage: nothing synced, invoice backed off
     with factory() as s:
-        job = s.scalar(select(OutboxJob).where(OutboxJob.dedupe_key == f"mb-invoice-{inv}"))
-        assert job.status == "pending" and job.attempts == 1 and "simulated" in job.last_error
-        job.next_attempt_at = job.created_at  # make it due again
-        s.commit()
-    process_due_jobs(factory)
-    process_due_jobs(factory)
+        assert s.get(Invoice, inv).moneybird_invoice_id is None
+    accounting_sync.reset_state()  # skip the backoff delay
+    assert accounting_sync.run_pass(factory) == 1
+    accounting_sync.run_pass(factory)
     with factory() as s:
         assert s.get(Invoice, inv).moneybird_invoice_id is not None
     assert mb.calls.count("create_sales_invoice") == 1  # type: ignore[attr-defined]
+
+
+def test_reconciler_finds_invoice_created_before_a_crash(client, admin, customer, crew) -> None:  # noqa: ANN001
+    """If Moneybird created the invoice but we crashed before storing its id, the next pass must
+    find it by reference instead of creating a duplicate."""
+    inv, _ = _invoice_with_payment(admin, customer, crew)
+    mb = accounting.get_accounting_provider()
+    with dbmod.session_factory()() as s:
+        number = s.get(Invoice, inv).invoice_number
+        cust = s.get(Invoice, inv).customer_id
+    contact = mb.ensure_contact(accounting.ContactData(customer_ref=f"SDS-{cust}", full_name="x", email="x@x"))
+    pre = mb.create_sales_invoice(contact_id=contact, reference=number, lines=[])  # type: ignore[attr-defined]
+    accounting_sync.run_pass(dbmod.session_factory())
+    with dbmod.session_factory()() as s:
+        assert s.get(Invoice, inv).moneybird_invoice_id == pre
+    assert mb.calls.count("create_sales_invoice") == 1  # only the pre-crash one  # type: ignore[attr-defined]

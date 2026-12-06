@@ -112,3 +112,43 @@ def key_from_public_url(url: str) -> str | None:
     if ".." in key or key.startswith("/"):
         return None
     return key
+
+
+# ─── Validation of stored URLs (no database table: the key itself records the owner) ───
+# Keys are generated only by create_grant and signed, so their prefixes are trustworthy:
+#   media/{user_id}/{random}/{name}   - quote videos and profile images
+#   jobs/{job_id}/{random}/{name}     - job photos
+
+
+def media_owner(key: str) -> int | None:
+    parts = key.split("/")
+    if len(parts) == 4 and parts[0] == "media" and parts[1].isdigit():
+        return int(parts[1])
+    return None
+
+
+def photo_job(key: str) -> int | None:
+    parts = key.split("/")
+    if len(parts) == 4 and parts[0] == "jobs" and parts[1].isdigit():
+        return int(parts[1])
+    return None
+
+
+def require_uploaded_media(url: str, owner_id: int | None) -> str:
+    """Accept only a file uploaded through this API (optionally by `owner_id`). Returns the clean URL."""
+    from app.services.storage import get_storage
+
+    key = key_from_public_url(url)
+    owner = media_owner(key) if key else None
+    if key is None or owner is None or (owner_id is not None and owner != owner_id) or not get_storage().exists(key):
+        raise HTTPException(status_code=422, detail="File URL must come from an upload made through this service.")
+    return url.split("?", 1)[0]
+
+
+def require_job_photo(url: str, job_id: int) -> str:
+    from app.services.storage import get_storage
+
+    key = key_from_public_url(url)
+    if key is None or photo_job(key) != job_id or not get_storage().exists(key):
+        raise HTTPException(status_code=422, detail="Each photo must be uploaded for this job via photos-presigned.")
+    return url.split("?", 1)[0]

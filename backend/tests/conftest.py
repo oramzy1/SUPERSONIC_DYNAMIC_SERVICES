@@ -39,7 +39,7 @@ from app.db import Base  # noqa: E402
 from app.models import User  # noqa: E402
 from app.ratelimit import limiter  # noqa: E402
 from app.security import hash_password  # noqa: E402
-from app.services import accounting, mail, payments, storage  # noqa: E402
+from app.services import accounting, accounting_sync, mail, payments, storage  # noqa: E402
 
 PASSWORD = "Sup3r-secret-pass"
 
@@ -56,6 +56,7 @@ def fresh_env(tmp_path: Path) -> Iterator[None]:
     mail.set_mailer(mail.MemoryMailer())
     storage.set_storage(storage.LocalStorage(str(tmp_path / "storage")))
     limiter.reset()
+    accounting_sync.reset_state()
     yield
     Base.metadata.drop_all(engine)
     engine.dispose()

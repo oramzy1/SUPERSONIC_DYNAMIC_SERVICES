@@ -20,10 +20,10 @@ from app.enums import (
     PaymentStatus,
     Role,
 )
-from app.models import Invoice, Payment, ProviderEvent, User
+from app.models import Invoice, PaymentWebhook, User
 from app.ratelimit import rate_limit
+from app.services import accounting_sync
 from app.services import notifications as N
-from app.services import outbox
 from app.services import serializers as SR
 from app.services.payments import PaymentProviderError, get_payment_provider, verify_signature
 from app.services.pdf import invoice_pdf
@@ -101,25 +101,28 @@ def pay_invoice(invoice_id: int, redirect_url: str | None = Query(None, max_leng
     if display not in {s.value for s in PAYABLE_INVOICE_STATUSES}:
         raise conflict(f"An invoice with status '{display}' cannot be paid.")
     target = _safe_redirect(redirect_url)
-    now = utcnow()
-    for p in reversed(inv.payments):  # reuse a still-open checkout instead of creating duplicates
-        if p.status == PaymentStatus.OPEN.value and p.checkout_url and (p.expires_at is None or p.expires_at > now):
-            return S.PayResponse(checkout_url=p.checkout_url, payment_id=p.provider_payment_id)
     provider = get_payment_provider()
+    if inv.mollie_payment_id:  # reuse a still-open checkout instead of creating a duplicate payment
+        try:
+            existing = provider.get_payment(inv.mollie_payment_id)
+            if existing.status == PaymentStatus.OPEN.value and existing.checkout_url and (
+                    existing.expires_at is None or existing.expires_at > utcnow()):
+                return S.PayResponse(checkout_url=existing.checkout_url, payment_id=existing.id)
+        except PaymentProviderError:
+            pass  # fall through and create a new payment
     try:
         pp = provider.create_payment(
-            amount=inv.total_amount, currency=inv.currency, description=f"Invoice {inv.invoice_number}",
+            amount=inv.total_amount, currency=get_settings().CURRENCY, description=f"Invoice {inv.invoice_number}",
             redirect_url=target, webhook_url=_webhook_url(),
             metadata={"invoice_id": inv.id, "invoice_number": inv.invoice_number},
-            idempotency_key=f"sds-invoice-{inv.id}-attempt-{len(inv.payments) + 1}",
+            idempotency_key=f"sds-invoice-{inv.id}-after-{inv.mollie_payment_id or 'none'}",
         )
     except PaymentProviderError as exc:
         logger.error("payment creation failed", extra={"extra_fields": {"invoice_id": inv.id, "error": str(exc)}})
         raise HTTPException(status_code=502, detail="Couldn't start the payment right now. Please try again.") from None
     if not pp.checkout_url:
         raise HTTPException(status_code=502, detail="Payment provider did not return a checkout URL.")
-    db.add(Payment(invoice_id=inv.id, provider=provider.name, provider_payment_id=pp.id, status=pp.status,
-                   amount=pp.amount, currency=pp.currency, checkout_url=pp.checkout_url, expires_at=pp.expires_at))
+    inv.mollie_payment_id = pp.id
     db.commit()
     return S.PayResponse(checkout_url=pp.checkout_url, payment_id=pp.id)
 
@@ -142,69 +145,73 @@ _MOLLIE_BODY = {"type": "object", "title": "MollieWebhookPayload", "required": [
                 "properties": {"id": {"type": "string", "description": "Mollie payment id (tr_...)"}}}
 
 
-@webhooks.post("/webhooks/mollie", status_code=200,
+@webhooks.post("/webhooks/mollie", status_code=200, dependencies=[Depends(rate_limit("mollie-webhook", 300, 60))],
                openapi_extra={"requestBody": {"required": True, "content": {
                    "application/x-www-form-urlencoded": {"schema": _MOLLIE_BODY},
                    "application/json": {"schema": _MOLLIE_BODY}}}})
 async def mollie_webhook(request: Request, db: Session = Depends(get_db)) -> Response:
-    """Mollie posts only a payment id. We never trust the request: the payment is re-fetched from
-    Mollie with our API key, validated against our records, and applied idempotently. Unknown ids get
-    200 (Mollie recommends not revealing whether an id exists)."""
+    """Mollie posts only a payment id. The request is never trusted: the payment is re-fetched
+    from Mollie with our API key, matched to the invoice named in its metadata, validated, and
+    applied idempotently (payment_webhooks de-duplicates each payment/status pair). Unknown ids
+    get 200 (Mollie recommends not revealing whether an id exists)."""
     payment_id, raw = await _extract_payment_id(request)
     if not verify_signature(raw, request.headers.get("x-mollie-signature")):
         raise HTTPException(status_code=401, detail="Invalid signature.")
-    if not payment_id or len(payment_id) > 64:
+    if not payment_id or len(payment_id) > 64 or not payment_id.replace("_", "").isalnum():
         raise HTTPException(status_code=400, detail="Missing payment id.")
-    payment = db.scalar(select(Payment).where(Payment.provider_payment_id == payment_id))
-    if payment is None:
-        return Response(status_code=200)
     try:
         pp = get_payment_provider().get_payment(payment_id)
     except PaymentProviderError as exc:
-        # Non-2xx makes Mollie retry later.
+        # Non-2xx makes Mollie retry later; a permanent error (unknown id) is acknowledged.
         logger.warning("could not verify payment", extra={"extra_fields": {"payment_id": payment_id, "error": str(exc)}})
         return Response(status_code=503 if exc.transient else 200)
-    apply_provider_payment(db, payment, pp)
+    try:
+        invoice_id = int(pp.metadata.get("invoice_id"))
+    except (TypeError, ValueError):
+        return Response(status_code=200)
+    inv = db.get(Invoice, invoice_id)
+    if inv is None:
+        return Response(status_code=200)
+    apply_provider_payment(db, inv, pp)
     return Response(status_code=200)
 
 
-def apply_provider_payment(db: Session, payment: Payment, pp) -> None:  # noqa: ANN001
-    """Idempotent, order-independent state application. A paid invoice never moves back."""
-    duplicate = False
-    try:
-        db.add(ProviderEvent(provider="mollie", event_key=f"{pp.id}:{pp.status}", resource_id=pp.id,
-                             summary={"status": pp.status, "amount": f"{pp.amount:.2f}", "currency": pp.currency}))
-        db.flush()
-    except IntegrityError:
-        db.rollback()  # duplicate delivery of the same state: still safe to re-apply below
-        duplicate = True
-        payment = db.get(Payment, payment.id)  # type: ignore[assignment]
-    inv = db.get(Invoice, payment.invoice_id, with_for_update={"of": Invoice})  # lock only the invoice row
+def apply_provider_payment(db: Session, inv: Invoice, pp) -> None:  # noqa: ANN001
+    """Idempotent and order-independent. A paid invoice never moves back."""
+    key = f"{pp.id}:{pp.status}"
+    seen = db.scalar(select(PaymentWebhook).where(PaymentWebhook.webhook_id == key))
+    record = seen or PaymentWebhook(webhook_id=key, invoice_id=inv.id, payment_id=pp.id, status=pp.status,
+                                    processed=False)
+    if seen is None:
+        db.add(record)
+        try:
+            db.flush()
+        except IntegrityError:  # concurrent duplicate delivery
+            db.rollback()
+            return
+    inv = db.get(Invoice, inv.id, with_for_update={"of": Invoice})
     assert inv is not None
-    if payment.status != PaymentStatus.PAID.value:
-        payment.status = pp.status
     if pp.status == PaymentStatus.PAID.value:
-        meta_ok = str(pp.metadata.get("invoice_id")) == str(inv.id)
-        amount_ok = pp.amount == inv.total_amount and pp.currency == inv.currency
-        if not (meta_ok and amount_ok):
+        amount_ok = pp.amount == inv.total_amount and pp.currency == get_settings().CURRENCY
+        if not amount_ok:
             logger.error("paid payment does not match invoice; not applied",
-                         extra={"extra_fields": {"payment_id": pp.id, "invoice_id": inv.id,
-                                                 "meta_ok": meta_ok, "amount_ok": amount_ok}})
+                         extra={"extra_fields": {"payment_id": pp.id, "invoice_id": inv.id}})
             db.commit()
             return
-        payment.paid_at = payment.paid_at or pp.paid_at or utcnow()
         if inv.status != InvoiceStatus.PAID.value:
             inv.status = InvoiceStatus.PAID.value
-            inv.paid_at = payment.paid_at
-            outbox.enqueue(db, outbox.REGISTER_PAYMENT, f"mb-payment-{payment.id}", {"payment_id": payment.id})
+            inv.paid_at = pp.paid_at or utcnow()
+            inv.mollie_payment_id = pp.id
             N.notify(db, [inv.customer_id], type="success", title=f"Payment received for {inv.invoice_number}",
                      entity_type=NotificationEntity.INVOICE, entity_id=inv.id)
             N.notify_staff(db, roles=(Role.ADMIN, Role.FINANCE), type="success",
                            title=f"Invoice {inv.invoice_number} paid", message=f"EUR {inv.total_amount:.2f}",
                            entity_type=NotificationEntity.INVOICE, entity_id=inv.id)
+            accounting_sync.kick()
     elif pp.status in (PaymentStatus.FAILED.value, PaymentStatus.EXPIRED.value, PaymentStatus.CANCELED.value):
-        if inv.status != InvoiceStatus.PAID.value and not duplicate:
+        if inv.status != InvoiceStatus.PAID.value and seen is None:
             N.notify(db, [inv.customer_id], type="alert", title=f"Payment for {inv.invoice_number} was not completed",
                      message="You can try again from your invoices page.", entity_type=NotificationEntity.INVOICE,
                      entity_id=inv.id)
+    record.processed = True
     db.commit()

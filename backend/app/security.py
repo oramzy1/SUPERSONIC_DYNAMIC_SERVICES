@@ -28,7 +28,20 @@ def hash_password(password: str) -> str:
     return _hasher.hash(password)
 
 
+def _is_bcrypt(password_hash: str) -> bool:
+    return password_hash.startswith(("$2a$", "$2b$", "$2y$"))
+
+
 def verify_password(password: str, password_hash: str | None) -> bool:
+    # Accounts created by the previous backend use bcrypt; they are upgraded to Argon2id on the
+    # next successful login (see password_needs_rehash).
+    if password_hash and _is_bcrypt(password_hash):
+        import bcrypt
+
+        try:
+            return bcrypt.checkpw(password.encode("utf-8")[:72], password_hash.encode("utf-8"))
+        except ValueError:
+            return False
     try:
         return _hasher.verify(password_hash or _DUMMY_HASH, password) and password_hash is not None
     except (VerifyMismatchError, VerificationError, InvalidHashError):
@@ -36,7 +49,7 @@ def verify_password(password: str, password_hash: str | None) -> bool:
 
 
 def password_needs_rehash(password_hash: str) -> bool:
-    return _hasher.check_needs_rehash(password_hash)
+    return _is_bcrypt(password_hash) or _hasher.check_needs_rehash(password_hash)
 
 
 def new_opaque_token(nbytes: int = 32) -> str:
@@ -51,49 +64,61 @@ def constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode(), b.encode())
 
 
+REFRESH_TOKEN_TYPE = "refresh"
+
+
 @dataclass(frozen=True)
 class AccessClaims:
     user_id: int
-    session_family: str
-    token_version: int
 
 
-def create_access_token(user_id: int, session_family: str, token_version: int) -> str:
-    """Access tokens carry only identifiers - never roles, e-mail or other personal data.
-    Roles are loaded from the database on every request so changes apply immediately."""
+def password_fingerprint(password_hash: str) -> str:
+    """Short, non-reversible tag of the current password hash. Embedded in refresh tokens so a
+    password change or reset invalidates every outstanding refresh token without server state."""
+    return hashlib.sha256(("pwf:" + password_hash).encode()).hexdigest()[:16]
+
+
+def _encode(payload: dict, ttl_seconds: int) -> str:
     s = get_settings()
     now = utcnow()
-    payload = {
-        "sub": str(user_id),
-        "typ": ACCESS_TOKEN_TYPE,
-        "sid": session_family,
-        "ver": token_version,
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(seconds=s.JWT_ACCESS_TOKEN_TTL)).timestamp()),
-        "jti": uuid.uuid4().hex,
-    }
+    payload = {**payload, "iat": int(now.timestamp()),
+               "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()), "jti": uuid.uuid4().hex}
     return jwt.encode(payload, s.JWT_SECRET.get_secret_value(), algorithm=JWT_ALGORITHM)
 
 
-def decode_access_token(token: str) -> AccessClaims | None:
-    s = get_settings()
+def _decode(token: str, expected_type: str) -> dict | None:
     try:
-        payload = jwt.decode(
-            token,
-            s.JWT_SECRET.get_secret_value(),
-            algorithms=[JWT_ALGORITHM],
-            options={"require": ["exp", "iat", "sub", "typ"]},
-        )
+        payload = jwt.decode(token, get_settings().JWT_SECRET.get_secret_value(), algorithms=[JWT_ALGORITHM],
+                             options={"require": ["exp", "iat", "sub", "typ"]})
     except jwt.PyJWTError:
         return None
-    if payload.get("typ") != ACCESS_TOKEN_TYPE:
-        return None
+    return payload if payload.get("typ") == expected_type else None
+
+
+def create_access_token(user_id: int) -> str:
+    """Identifiers only - never roles, e-mail or other personal data. Roles are read from the
+    database on every request, so role changes and deactivation apply immediately."""
+    return _encode({"sub": str(user_id), "typ": ACCESS_TOKEN_TYPE}, get_settings().JWT_ACCESS_TOKEN_TTL)
+
+
+def create_refresh_token(user_id: int, password_hash: str) -> str:
+    return _encode({"sub": str(user_id), "typ": REFRESH_TOKEN_TYPE, "pwf": password_fingerprint(password_hash)},
+                   get_settings().JWT_REFRESH_TOKEN_TTL)
+
+
+def decode_access_token(token: str) -> AccessClaims | None:
+    payload = _decode(token, ACCESS_TOKEN_TYPE)
     try:
-        return AccessClaims(
-            user_id=int(payload["sub"]),
-            session_family=str(payload.get("sid", "")),
-            token_version=int(payload.get("ver", 0)),
-        )
+        return AccessClaims(user_id=int(payload["sub"])) if payload else None
+    except (TypeError, ValueError):
+        return None
+
+
+def decode_refresh_token(token: str) -> tuple[int, str] | None:
+    """Returns (user_id, password fingerprint) for a valid refresh token."""
+    payload = _decode(token, REFRESH_TOKEN_TYPE)
+    try:
+        return (int(payload["sub"]), str(payload.get("pwf", ""))) if payload else None
     except (TypeError, ValueError):
         return None
 

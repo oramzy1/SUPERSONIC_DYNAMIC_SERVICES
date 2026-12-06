@@ -12,7 +12,9 @@ from fpdf.enums import XPos, YPos
 
 from app.config import get_settings
 from app.enums import InvoiceStatus
-from app.models import Contract, Invoice, Quote
+from app.models import Contract, Invoice, QuoteRequest
+
+VAT_RATE = Decimal("21")
 
 
 def _t(value: object) -> str:
@@ -74,39 +76,46 @@ class _Doc(FPDF):
         return bytes(self.output())
 
 
-def quote_pdf(q: Quote) -> bytes:
+def quote_pdf(req: QuoteRequest) -> bytes:
+    q = req.quote
+    assert q is not None
     d = _Doc(f"Quote {q.quote_number}")
-    d.field("Status", q.status.replace("_", " "))
-    d.field("Valid until", q.valid_until.strftime("%Y-%m-%d") if q.valid_until else None)
-    d.field("Customer", q.contact_name or q.customer.full_name)
-    d.field("Company", q.company)
-    d.field("Service", q.move_type)
-    d.field("From", q.address_from)
-    d.field("To", q.address_to)
-    d.field("Move date", q.move_date)
-    d.field("Delivery date", q.delivery_date)
-    if q.additional_services:
-        d.field("Additional services", ", ".join(q.additional_services))
-    if q.line_items:
+    d.field("Status", req.status.replace("_", " "))
+    d.field("Valid until", q.valid_until.strftime("%Y-%m-%d"))
+    d.field("Customer", req.contact_name or req.customer.full_name)
+    d.field("Company", req.company)
+    d.field("Service", req.move_type)
+    d.field("From", req.address_from)
+    d.field("To", req.address_to)
+    d.field("Move date", req.move_date)
+    d.field("Delivery date", req.delivery_date)
+    if req.additional_services:
+        d.field("Additional services", ", ".join(req.additional_services))
+    items = [li for li in (q.line_items or []) if isinstance(li, dict)]
+    if items:
         d.section("Breakdown (excl. VAT)")
-        for li in q.line_items:
-            d.field(f"{li.quantity} x", f"{li.description}  -  {_money(li.unit_amount)} each")
+        for li in items:
+            d.field(f"{li.get('quantity') or 1} x",
+                    f"{li.get('description', '')}  -  {_money(Decimal(str(li.get('amount', '0'))))} each")
     d.section("Total")
-    d.field("Total (incl. VAT)", _money(q.amount))
+    d.field("Total (incl. VAT)", _money(q.total_price))
     d.section("Description")
-    d.paragraph(q.description)
+    d.paragraph(req.description)
     return d.bytes()
 
 
 def contract_pdf(c: Contract) -> bytes:
+    from app.services.workflow import contract_fingerprint, contract_terms
+
     s = get_settings()
+    terms = contract_terms(c)
     d = _Doc(f"Service Agreement {c.contract_number}")
     d.field("Status", c.status.replace("_", " "))
     d.field("Customer", c.customer_name)
     d.field("E-mail", c.customer_email)
     d.field("Service", c.service_type)
-    d.field("From", c.address_from)
-    d.field("To", c.address_to)
+    d.field("From", terms.get("address_from"))
+    d.field("To", terms.get("address_to"))
     d.field("Move date", c.move_date)
     d.field("Delivery date", c.delivery_date)
     if c.additional_services:
@@ -115,36 +124,39 @@ def contract_pdf(c: Contract) -> bytes:
     d.field("Offer valid until", c.valid_until.strftime("%Y-%m-%d %H:%M UTC") if c.valid_until else None)
     d.section("Terms")
     d.paragraph(f"This agreement is governed by the general terms and conditions of {s.COMPANY_NAME} "
-                f"(version {c.terms_version}), available at {s.APP_ORIGIN}/terms.")
+                f"(version {terms.get('terms_version', '-')}), available at {s.APP_ORIGIN}/terms.")
     d.section("Signatures")
-    for sig in c.signatures:
-        who = "Customer" if sig.party == "customer" else f"For {s.COMPANY_NAME}"
-        d.field(who, f"{sig.signer_name} - signed electronically {sig.signed_at:%Y-%m-%d %H:%M UTC}")
-    if not c.signatures:
+    if c.customer_signed_name and c.customer_signed_at:
+        d.field("Customer", f"{c.customer_signed_name} - signed electronically {c.customer_signed_at:%Y-%m-%d %H:%M UTC}")
+    if c.company_signed_name and c.company_signed_at:
+        d.field(f"For {s.COMPANY_NAME}",
+                f"{c.company_signed_name} - signed electronically {c.company_signed_at:%Y-%m-%d %H:%M UTC}")
+    if not c.customer_signed_name and not c.company_signed_name:
         d.paragraph("Not yet signed.")
     if c.status == "declined":
         d.field("Declined", c.decline_reason or "No reason given")
     d.ln(2)
     d.set_font("helvetica", "", 7)
-    d.multi_cell(0, 4, _t(f"Document fingerprint (SHA-256): {c.document_sha256}"))
+    d.multi_cell(0, 4, _t(f"Document fingerprint (SHA-256): {contract_fingerprint(c)}"))
     return d.bytes()
 
 
 def invoice_pdf(inv: Invoice, display_status: str) -> bytes:
+    from app.services.serializers import invoice_due_date
+
     d = _Doc(f"Invoice {inv.invoice_number}")
     d.field("Invoice date", inv.created_at.strftime("%Y-%m-%d"))
-    d.field("Due date", inv.due_date)
+    d.field("Due date", invoice_due_date(inv))
     d.field("Status", display_status)
-    q = inv.quote
-    d.field("Bill to", (q.contact_name if q and q.contact_name else inv.customer.full_name))
-    if q and q.company:
-        d.field("Company", q.company)
-    d.field("Reference", f"Quote {q.quote_number}" if q else None)
+    req = inv.quote.request if inv.quote else None
+    d.field("Bill to", (req.contact_name if req and req.contact_name else inv.customer.full_name))
+    if req and req.company:
+        d.field("Company", req.company)
+    d.field("Reference", f"Quote {inv.quote.quote_number}" if inv.quote else None)
     d.section("Amount")
-    vat_rate = inv.vat_rate
-    net = (inv.total_amount / (Decimal(1) + vat_rate / Decimal(100))).quantize(Decimal("0.01"))
-    d.field(_t(q.move_type if q else "Service"), _money(net))
-    d.field(f"VAT {vat_rate:.0f}%", _money(inv.total_amount - net))
+    net = (inv.total_amount / (Decimal(1) + VAT_RATE / Decimal(100))).quantize(Decimal("0.01"))
+    d.field(_t(req.move_type if req else "Service"), _money(net))
+    d.field(f"VAT {VAT_RATE:.0f}%", _money(inv.total_amount - net))
     d.field("Total", _money(inv.total_amount))
     if display_status == InvoiceStatus.PAID.value and inv.paid_at:
         d.field("Paid on", inv.paid_at.strftime("%Y-%m-%d"))

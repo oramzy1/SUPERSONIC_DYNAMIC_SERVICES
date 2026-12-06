@@ -6,12 +6,11 @@ from collections.abc import Iterable
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.enums import FINANCE_ROLES, OPERATIONS_ROLES, STAFF_ROLES, Role
-from app.models import RefreshSession, User
+from app.models import User
 from app.security import AccessClaims, decode_access_token
 
 bearer = HTTPBearer(auto_error=False, description="Access token from /auth/login or /auth/refresh")
@@ -36,15 +35,7 @@ def _resolve(db: Session, creds: HTTPAuthorizationCredentials | None) -> AuthCon
     if claims is None:
         return None
     user = db.get(User, claims.user_id)
-    if user is None or not user.is_active or user.is_anonymized or user.token_version != claims.token_version:
-        return None
-    # A revoked login (logout / password change / reuse detection) invalidates its access tokens too.
-    revoked = db.scalar(
-        select(RefreshSession.id).where(
-            RefreshSession.family_id == claims.session_family, RefreshSession.revoked_at.is_not(None)
-        ).limit(1)
-    )
-    if revoked is not None:
+    if user is None or not user.is_active or user.is_anonymized:
         return None
     return AuthContext(user, claims)
 

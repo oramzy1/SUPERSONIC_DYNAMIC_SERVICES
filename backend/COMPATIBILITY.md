@@ -99,14 +99,16 @@ Resources the caller may not see return **404**. Actions not allowed on a visibl
 1. **`GET /quotes` returns two shapes.** `quotesApi.list()` treats the result as `QuoteResponse[]`.
    `listRequests()` uses the same URL, sometimes without a status, and treats it as
    `QuoteRequestResponse[]`. Each row therefore contains **both** shapes (`QuoteListItem`) under one `id`.
-2. **The request id and the quote id are the same.** The admin and customer pages look up a request row
-   by `id` and pass that same id to `get`, `generateQuote`, `accept` and `reject`. A request and its
-   priced quote are therefore one `quotes` row, with normalised `quote_line_items` and
-   `quote_counter_offers`. `quote_request_id` always equals `id`.
-3. **Unpriced quotes.** `GET /quotes/{id}` returns 200 for a `pending` request, with `total_price`,
-   `amount` and `valid_until` set to `null`, instead of 404, because both detail pages fetch it
-   unconditionally. `quote_number` is assigned when the request is created. The PDF returns 404 until
-   the quote is priced, which matches `mapPdfError`'s "hasn't been generated yet" message.
+2. **The request ID is the API's quote ID.** The shared database keeps `quote_requests` and `quotes` (the
+   priced offer) as separate rows, linked 1:1 by `quotes.quote_request_id`. The frontend looks up
+   request rows by `id` and passes that same ID to `get`, `generateQuote`, `accept` and `reject`.
+   So every `/quotes/{id}` path and every `quote_id` in job and invoice responses is the
+   **request** ID. The `quotes` row is created the first time staff price the request. Both rows'
+   `status` columns are kept identical.
+3. **Unpriced quotes.** `GET /quotes/{id}` returns 200 for a `pending` request, with
+   `quote_number`, `total_price`, `amount` and `valid_until` set to `null`, instead of 404, because
+   both detail pages fetch it unconditionally. The PDF returns 404 until the quote is priced,
+   matching `mapPdfError`'s "hasn't been generated yet" message.
 4. **Negotiation.** When the admin modal ("Send New Offer") calls `generate-quote` on a
    `counter_offered` quote, it is recorded as a **company counter offer**. The quote price and line
    items are updated and the status stays `counter_offered`. The customer can accept or counter while
@@ -145,28 +147,43 @@ Resources the caller may not see return **404**. Actions not allowed on a visibl
     - Addresses of at least 3 characters (legacy: 10; the form joins street and postcode).
     - The support ticket `email` is any string, because the helpdesk form may send an identifier.
     - Contact form and registration e-mails are validated strictly.
-12. **Invoices.** One `final` invoice is created when a job is marked `completed`. This matches the UI,
-    which shows Pay only for completed jobs. `overdue` is derived from the due date when read and is
-    never stored. The `?status=overdue` filter works.
-13. **Jobs cannot start before the contract is fully signed.** Moving to `in_progress` returns 409 while
-    the contract is `sent` or `customer_signed`.
-    - Job statuses: `pending` (quote accepted) → `confirmed` (contract countersigned) → `scheduled` →
-      `in_progress` → `completed`, with `cancelled` possible at any point before completion.
+12. **Invoices follow the legacy enums.** One invoice of type `standard` and status `draft` is created
+    when a job is marked `completed`. `draft` is what the frontend's Pay button accepts; `pending`
+    doesn't exist in the database enum. There is no due-date column, so the due date is
+    `created_at + INVOICE_DUE_DAYS`. `overdue` is shown when an unpaid invoice passes that date and
+    is not stored.
+13. **Jobs use the legacy `jobstatus` enum:** `confirmed`, `in_progress`, `completed` and `cancelled`.
+    - A job is created as `confirmed` when the quote is accepted. Scheduling sets dates but not the status.
+    - Moving to `in_progress` returns 409 until the contract is fully signed.
     - Declining the contract cancels the job.
-14. **Contracts.** The status sequence is `sent` → `customer_signed` (signed by token) → `signed`
-    (admin countersigns), or `sent` → `declined` or `expired`. The order is enforced, with the same 409
-    and 404 semantics that `contracts.sign.$token.tsx` already handles.
-    - `ContractResponse` gained `terms_url` and `contract_url`, which the frontend type expects but the
-      legacy API lacked.
-    - Each signature stores the name, time, IP address, user agent, consent text and the SHA-256 of
-      the immutable contract snapshot.
+    - `job_status_history.changed_by` is NOT NULL, so a customer's decline is recorded against the
+      customer's ID.
+    - Payroll hours come from the `in_progress` and `completed` history timestamps.
+14. **Contracts.** The status sequence is `sent` → `customer_signed` (signed by token) → `signed` (admin
+    countersigns), or `sent` → `declined` or `expired`. The order is enforced, with the 409 and 404
+    semantics `contracts.sign.$token.tsx` expects.
+    - Evidence is stored in the legacy columns `customer_signed_name/at/ip`, `customer_user_agent` and
+      `company_signed_by/name/at`.
+    - The agreed terms are frozen as JSON in `terms_snapshot`. Its SHA-256 is printed on the PDF.
+    - `ContractResponse` gained `terms_url` and `contract_url`, which the frontend type expects.
 15. **`QuoteAcceptResponse` gained `job_id`.** The quote detail page reads `acceptResult.job_id`.
     `signing_token` is returned only to the quote owner.
-16. **Password change** revokes every other session but keeps the current browser signed in. Otherwise
-    the next request would fail refresh and log the user out. A password **reset** revokes all sessions.
+16. **Stateless sessions, to fit the shared schema, which has no session table.**
+    - Logout is client-side.
+    - A password change or reset invalidates every refresh token, through a password-hash
+      fingerprint. The current browser keeps working until its 15-minute access token expires,
+      then asks the user to sign in again.
+    - Deactivated or deleted accounts are rejected immediately.
 17. **`GET /account/dashboard`** is not called by the frontend. It follows the legacy shape, except
     that money is a decimal string rather than a float.
 18. **Payroll export** returns `text/csv` (legacy said `text/plain`). The hours come from the actual
     job start and completion times of each assigned crew member, grouped by month in `BUSINESS_TIMEZONE`.
 19. **The `reviewed` quote status** used by `dashboard.index.tsx` is never produced, because no
     workflow defines it. That widget simply stays empty.
+20. **Shared database with the previous backend.** Every value written is valid for the legacy enums
+    and JSON shapes:
+    - `quotes.line_items` is `[{"description", "quantity", "amount"}]`.
+    - `jobs.photos` is a list of URLs.
+    - `jobs.crew_ids` is kept equal to `jobs_crew`.
+    - Accounts created by the old backend (bcrypt) can sign in, and are upgraded to Argon2id on
+      their next login.

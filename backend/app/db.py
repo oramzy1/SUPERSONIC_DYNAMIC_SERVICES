@@ -6,17 +6,24 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, DateTime, Integer, Numeric, create_engine, event
-from sqlalchemy.dialects.postgresql import JSONB
+from enum import Enum as PyEnum
+
+from sqlalchemy import JSON, DateTime, Enum, Numeric, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 from app.config import get_settings
 
-# BIGINT identity on Postgres, INTEGER on SQLite (needed for SQLite rowid autoincrement).
-BigIntPK = BigInteger().with_variant(Integer(), "sqlite")
-JSONType = JSON().with_variant(JSONB(), "postgresql")
+# The legacy schema uses plain `json` columns (not jsonb).
+JSONType = JSON()
+
+
+def pg_enum(enum_cls: type[PyEnum], name: str) -> Enum:
+    """Map to an existing Postgres enum type by name. Values are stored as the lowercase labels
+    the legacy database uses. create_type=False: this backend never creates or alters types."""
+    return Enum(*[m.value for m in enum_cls], name=name, create_type=False, native_enum=True,
+                validate_strings=True)
 
 
 class UTCDateTime(TypeDecorator):
