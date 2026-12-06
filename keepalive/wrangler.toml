@@ -1,0 +1,15 @@
+name = "sds-api-keepalive"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+# No public URL: the worker only runs on its schedule.
+workers_dev = false
+
+[triggers]
+# Every 14 minutes (cron has minute resolution; Render sleeps after 15 idle minutes).
+crons = ["*/14 * * * *"]
+
+[vars]
+TARGET_URL = "https://supersonic-dynamic-services.onrender.com/health"
+
+[observability]
+enabled = true

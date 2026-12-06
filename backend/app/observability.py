@@ -83,6 +83,9 @@ class RequestContextMiddleware:
         incoming = dict(scope.get("headers") or []).get(b"x-request-id", b"").decode("latin-1")
         rid = incoming if re.fullmatch(r"[A-Za-z0-9\-]{8,64}", incoming or "") else uuid.uuid4().hex
         token = request_id_var.set(rid)
+        # Also keep it on the request: the 500 handler runs outside this middleware, after the
+        # context variable has been reset.
+        scope.setdefault("state", {})["request_id"] = rid
         start = time.perf_counter()
         status_holder = {"status": 500}
 
@@ -129,7 +132,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("unhandled error", extra={"extra_fields": {"path": request.url.path}})
-        return JSONResponse(
-            {"detail": "Internal server error", "request_id": request_id_var.get()}, status_code=500
-        )
+        rid = getattr(request.state, "request_id", None) or request_id_var.get()
+        logger.exception("unhandled error", extra={"extra_fields": {"path": request.url.path, "request_id": rid}})
+        return JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500,
+                            headers={"X-Request-ID": rid})
