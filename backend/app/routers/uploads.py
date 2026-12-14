@@ -10,7 +10,7 @@ from app.db import session_factory
 from app.enums import JobStatus, UploadPurpose
 from app.models import Job
 from app.services.storage import get_storage
-from app.services.uploads import UploadGrant, media_owner, photo_job, verify_grant
+from app.services.uploads import UploadGrant, is_legacy_key, media_owner, photo_job, verify_grant
 
 router = APIRouter(tags=["Uploads"])
 CHUNK = 1024 * 1024
@@ -57,8 +57,9 @@ async def put_upload(key: str, request: Request) -> Response:
 @router.get("/uploads/{key:path}", summary="Download an uploaded file", response_class=Response,
             responses={302: {"description": "Redirect to a short-lived storage URL"}})
 def get_upload(key: str) -> Response:
-    # Only keys this API generates are served (never arbitrary bucket contents).
-    if media_owner(key) is None and photo_job(key) is None:
+    # Only upload keys are served: this API's own (media/, jobs/) and the previous backend's
+    # (uploads/, photos/). Never other bucket contents such as contracts/.
+    if media_owner(key) is None and photo_job(key) is None and not is_legacy_key(key):
         raise HTTPException(status_code=404, detail="File not found.")
     storage = get_storage()
     info = storage.head(key)

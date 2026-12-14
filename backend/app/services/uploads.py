@@ -152,3 +152,37 @@ def require_job_photo(url: str, job_id: int) -> str:
     if key is None or photo_job(key) != job_id or not get_storage().exists(key):
         raise HTTPException(status_code=422, detail="Each photo must be uploaded for this job via photos-presigned.")
     return url.split("?", 1)[0]
+
+
+# ─── Files uploaded by the previous backend ──────────────────
+# It stored raw R2 API URLs (https://<account>.r2.cloudflarestorage.com/<bucket>/uploads/...),
+# which browsers cannot load (the R2 API endpoint only accepts signed requests). Without changing
+# the stored data, responses rewrite them to this API's /uploads/{key} route, which serves the
+# object through a short-lived signed link.
+LEGACY_PUBLIC_PREFIXES = ("uploads/", "photos/")
+
+
+def legacy_key(url: str) -> str | None:
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(url.split("?", 1)[0])
+    if not (parsed.hostname or "").endswith(".r2.cloudflarestorage.com"):
+        return None
+    bucket = get_settings().OBJECT_STORAGE_BUCKET
+    path = unquote(parsed.path.lstrip("/"))
+    if not path.startswith(bucket + "/"):
+        return None
+    key = path[len(bucket) + 1:]
+    return key if key.startswith(LEGACY_PUBLIC_PREFIXES) and ".." not in key else None
+
+
+def is_legacy_key(key: str) -> bool:
+    return key.startswith(LEGACY_PUBLIC_PREFIXES) and ".." not in key
+
+
+def display_url(url: str | None) -> str | None:
+    """URL to hand to the browser for a stored file URL."""
+    if not url:
+        return url
+    key = legacy_key(url)
+    return public_url_for(key) if key else url

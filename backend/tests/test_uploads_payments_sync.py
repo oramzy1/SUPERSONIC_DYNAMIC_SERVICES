@@ -152,3 +152,30 @@ def test_reconciler_finds_invoice_created_before_a_crash(client, admin, customer
     with dbmod.session_factory()() as s:
         assert s.get(Invoice, inv).moneybird_invoice_id == pre
     assert mb.calls.count("create_sales_invoice") == 1  # only the pre-crash one  # type: ignore[attr-defined]
+
+
+def test_legacy_r2_urls_are_served_through_the_api(client, customer) -> None:  # noqa: ANN001
+    """Pictures stored by the previous backend as raw R2 API URLs are rewritten for the browser
+    and served via /uploads, without changing the stored value."""
+    import io
+
+    from app.models import User
+    from app.services.storage import get_storage
+
+    get_storage().put("uploads/abc123_Old Photo (1).png", io.BytesIO(b"\x89PNGold"), "image/png")
+    raw = ("https://3421986a.r2.cloudflarestorage.com/sds-uploads/"
+           "uploads/abc123_Old%20Photo%20%281%29.png")
+    with dbmod.session_factory()() as s:
+        s.get(User, customer.id).profile_image_url = raw
+        s.commit()
+    shown = customer.get("/account/me").json()["profile_image_url"]
+    assert shown.startswith("http://testserver/uploads/uploads/abc123_Old")
+    got = client.get(shown)
+    assert got.status_code == 200 and got.content == b"\x89PNGold"
+    # Saving the profile with the (rewritten) unchanged picture keeps the stored legacy value
+    assert customer.put("/account/me", json={"full_name": "Carla New", "profile_image_url": shown}).status_code == 200
+    with dbmod.session_factory()() as s:
+        assert s.get(User, customer.id).profile_image_url == raw
+    # Other bucket areas (e.g. contract PDFs) are never served
+    get_storage().put("contracts/secret.pdf", io.BytesIO(b"%PDF"), "application/pdf")
+    assert client.get("http://testserver/uploads/contracts/secret.pdf").status_code == 404

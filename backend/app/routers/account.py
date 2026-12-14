@@ -11,7 +11,7 @@ from app.enums import QuoteStatus, Role
 from app.models import Invoice, Job, QuoteRequest, SupportTicket, User
 from app.security import hash_password, verify_password
 from app.services import serializers as SR
-from app.services.uploads import require_uploaded_media
+from app.services.uploads import display_url, require_uploaded_media
 from app.services.workflow import set_quote_status
 
 # Stored in users.password_hash (NOT NULL) for anonymised accounts; matches no password.
@@ -33,7 +33,9 @@ def apply_profile_update(db: Session, user: User, body: S.ProfileUpdateRequest, 
         user.phone = (body.phone or "").strip() or None
     if "profile_image_url" in fields:
         if body.profile_image_url:
-            if body.profile_image_url.split("?", 1)[0] != (user.profile_image_url or ""):
+            incoming = body.profile_image_url.split("?", 1)[0]
+            unchanged = incoming in (user.profile_image_url or "", display_url(user.profile_image_url) or "")
+            if not unchanged:  # an unchanged legacy URL (shown rewritten) is kept as stored
                 user.profile_image_url = validate_media_url(db, body.profile_image_url, owner_check)
         else:
             user.profile_image_url = None

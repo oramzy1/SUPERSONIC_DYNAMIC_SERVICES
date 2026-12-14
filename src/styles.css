@@ -171,6 +171,31 @@ body,
   background: var(--scrollbar-thumb-hover);
 }
 
+.glint {
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--glint-color) 40%,
+    color-mix(in srgb, var(--glint-color) 35%, white) 50%,
+    var(--glint-color) 60%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  animation: glint 4s ease-in-out infinite;
+}
+
+@keyframes glint {
+  0% { background-position: 100% 0; }
+  35%, 100% { background-position: 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glint { animation: none; }
+}
+
 /* Marquee */
 @keyframes marquee {
   from {

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -131,6 +131,25 @@ const ESSENTIALS_ITEMS = [
   "Eco-Friendly Materials",
 ];
 
+function Highlight({
+  color,
+  delay,
+  children,
+}: {
+  color: string;
+  delay: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <strong
+      className="glint font-extrabold text-lg capitalize"
+      style={{ "--glint-color": color, animationDelay: `${delay}s` } as React.CSSProperties}
+    >
+      {children}
+    </strong>
+  );
+}
+
 function Home() {
   return (
     <SiteLayout>
@@ -141,7 +160,7 @@ function Home() {
           <div className="absolute inset-0 bg-linear-to-b from-background/85 via-background/80 to-background" />
         </div>
 
-        <div className="relative mx-auto grid max-w-7xl items-center gap-10 px-6 py-16 md:px-8 md:py-20 lg:grid-cols-2">
+        <div className="relative mx-auto grid grid-cols-1 max-w-7xl items-center gap-10 px-6 py-16 md:px-8 md:py-20 lg:grid-cols-2">
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -154,18 +173,32 @@ function Home() {
               Life Moves, Business Moves,
               <span className="text-foreground/80"> Everything Moves.</span>
             </h1>
-            <p className="mt-5 max-w-xl tracking-tight text-base text-muted-foreground">
+            {/* <p className="mt-5 max-w-xl tracking-tight text-base text-muted-foreground">
               Professional moving and freight haulage services powered by precision logistics and
               carbon-neutral fleet - experience the most seamless relocation and freight haulage
               services in the Netherlands.
+            </p> */}
+            <p className="mt-5 max-w-xl text-base leading-7 tracking-tight text-muted-foreground">
+              Professional moving and freight haulage services powered by{" "}
+              <Highlight color="#1d4ed8" delay={0.6}>
+                technological simplicity (from service request to complete delivery)
+              </Highlight>
+              ,{" "}
+              <Highlight color="#1f7a5c" delay={1.1}>
+                environmental sustainability (electric fleet)
+              </Highlight>{" "}
+              and a{" "}
+              <Highlight color="#b45309" delay={1.6}>
+                circularity-driven business model (use once and reusable logistics supplies)
+              </Highlight>{" "}
+              - experience the most seamless relocation and freight haulage services for both B2B
+              and B2C business needs across the Netherlands.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link to="/quoterequest" className="group">
-                <CTAButton
-                  className="rounded-xs px-6 py-3.5 flex items-center bg-primary text-white justify-center gap-2"
-                >
+                <CTAButton className="rounded-xs px-6 py-3.5 flex items-center bg-primary text-white justify-center gap-2">
                   <FileText className="h-4 w-4 transition-transform text-white duration-300 group-hover:scale-110" />
-                  <span className="text-white" >Request Your Free Quote</span>
+                  <span className="text-white">Request Your Free Quote</span>
                 </CTAButton>
               </Link>
               <Link to="/services">
@@ -489,9 +522,7 @@ export function RequestQuoteBanner() {
               tailored to your needs.
             </p>
             <Link to="/quoterequest" className="mt-6 block w-full sm:w-auto">
-              <CTAButton
-                className="bg-blue-50 text-black group rounded-xs w-full sm:w-auto px-6 py-3.5 flex items-center justify-center gap-2"
-              >
+              <CTAButton className="bg-blue-50 text-black group rounded-xs w-full sm:w-auto px-6 py-3.5 flex items-center justify-center gap-2">
                 <span>Request Quote</span>
                 <ArrowUpRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
               </CTAButton>

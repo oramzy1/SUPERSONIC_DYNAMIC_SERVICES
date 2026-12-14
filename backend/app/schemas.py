@@ -23,6 +23,21 @@ def _money(v: Decimal) -> Decimal:
     return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _display_url(v: str | None) -> str | None:
+    from app.services.uploads import display_url
+
+    return display_url(v)
+
+
+def _display_urls(v: list[Any] | None) -> list[Any] | None:
+    return [(_display_url(x) if isinstance(x, str) else x) for x in v] if v else v
+
+
+# Stored file URL as served to the browser (legacy raw-R2 URLs rewritten to /uploads/...).
+FileUrl = Annotated[str | None, AfterValidator(_display_url)]
+FileUrls = Annotated[list[Any] | None, AfterValidator(_display_urls)]
+
+
 # Accepts JSON numbers or numeric strings (frontend sends both), rejects <= 0.
 MoneyIn = Annotated[Decimal, Field(allow_inf_nan=False), AfterValidator(_money)]
 
@@ -116,7 +131,7 @@ class ProfileResponse(Out):
     email: str
     full_name: str
     phone: str | None
-    profile_image_url: str | None
+    profile_image_url: FileUrl
     role: str
     is_active: bool
     is_anonymized: bool
@@ -260,7 +275,7 @@ class QuoteRequestResponse(BaseModel):
     address_from: str
     address_to: str
     description: str
-    video_url: str | None = None
+    video_url: FileUrl = None
     contact_name: str | None = None
     company: str | None = None
     contact_email: str | None = None
@@ -323,7 +338,7 @@ class QuoteListItem(QuoteResponse):
     address_from: str
     address_to: str
     description: str
-    video_url: str | None = None
+    video_url: FileUrl = None
     contact_name: str | None = None
     company: str | None = None
     contact_email: str | None = None
@@ -413,7 +428,7 @@ class CrewMemberInfo(BaseModel):
     id: int
     full_name: str
     phone: str | None = None
-    profile_image_url: str | None = None
+    profile_image_url: FileUrl = None
 
 
 class CustomerContactInfo(BaseModel):
@@ -431,7 +446,7 @@ class JobResponse(BaseModel):
     scheduled_end: datetime | None = None
     crew_ids: list[int] | None = None
     dispatcher_id: int | None = None
-    photos: list[Any] | None = None
+    photos: FileUrls = None
     crew_members: list[CrewMemberInfo] = []
     move_from: str | None = None
     move_to: str | None = None
@@ -489,7 +504,7 @@ class TrackingResponse(BaseModel):
     history: list[StatusHistoryItem]
     scheduled_start: datetime | None = None
     scheduled_end: datetime | None = None
-    photos: list[Any] | None = None
+    photos: FileUrls = None
     crew_members: list[CrewMemberInfo] = []
     move_date: date | None = None
     delivery_date: date | None = None

@@ -24,6 +24,7 @@ os.environ.update({
     "ACCOUNTING_PROVIDER": "fake",
     "MAIL_PROVIDER": "memory",
     "STORAGE_BACKEND": "local",
+    "OBJECT_STORAGE_BUCKET": "sds-uploads",
     "LOCAL_STORAGE_DIR": str(_TMP / "storage"),
     "RATE_LIMIT_ENABLED": "false",
     "WORKER_ENABLED": "false",
