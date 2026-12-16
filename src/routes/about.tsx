@@ -80,6 +80,25 @@ const TESTIMONIALS: Testimonial[] = [];
 //   role: "Student • Netherlands",
 // },
 
+function Highlight({
+  color,
+  delay,
+  children,
+}: {
+  color: string;
+  delay: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <strong
+      className="glint font-extrabold text-lg capitalize"
+      style={{ "--glint-color": color, animationDelay: `${delay}s` } as React.CSSProperties}
+    >
+      {children}
+    </strong>
+  );
+}
+
 const FOUNDER_DATA = {
   nweze: {
     name: "Mr. NWEZE W. CHUKWUDI",
@@ -142,17 +161,29 @@ function About() {
               <h1 className="mt-4 max-w-3xl font-display text-3xl font-bold text-white sm:text-4xl md:text-6xl">
                 About Supersonic Dynamic Services B.V.
               </h1>
-              <p className="mt-3 max-w-4xl text-sm sm:text-base text-white/75">
-                SUPERSONIC DYNAMIC SERVICES B.V. is the next-level game changer in the Dutch moving
-                services market. We pride in leveraging on our unique value proposition of
-                continuously investing in a strong commitment to driving technological innovation,
-                environmental sustainability - responsible and sustainable moving solutions.
-              </p>
+ <p className="mt-3 max-w-4xl text-sm sm:text-base text-white/75">
+  SUPERSONIC DYNAMIC SERVICES B.V. is the next-level game changer in the moving services,
+  freight haulage services, waste removal services and goods storage services markets across
+  the Netherlands. We pride in leveraging on our unique value proposition of continuously
+  investing in a strong commitment to driving{" "}
+  <Highlight color="#60a5fa" delay={0.6}>
+    technological innovation (service experience driven by technological simplicity)
+  </Highlight>
+  ,{" "}
+  <Highlight color="#34d399" delay={1.1}>
+    environmental sustainability (eco-responsible and sustainable moving solutions)
+  </Highlight>
+  , and a{" "}
+  <Highlight color="#fbbf24" delay={1.6}>
+    circularity-driven business model (use once and re-use again)
+  </Highlight>
+  .
+</p>
             </motion.div>
           </div>
         </div>
 
-        {/* Mission and Vision Grid Setup */}
+        {/* Mission and Vision Grid Setup */} 
         <div className="w-full py-10 md:py-16 my-10">
           <motion.div
             initial={{ opacity: 0, y: 20 }}
