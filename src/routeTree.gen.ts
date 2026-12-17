@@ -42,6 +42,7 @@ import { Route as ShopCartRouteImport } from './routes/shop.cart'
 import { Route as ShopAccountRouteImport } from './routes/shop.account'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
 import { Route as ServicesSlugRouteImport } from './routes/services.$slug'
+import { Route as QuoterequestVoiceRouteImport } from './routes/quoterequest_.voice'
 import { Route as PaymentSuccessRouteImport } from './routes/payment.success'
 import { Route as DashboardSupportRouteImport } from './routes/dashboard.support'
 import { Route as DashboardProfileRouteImport } from './routes/dashboard.profile'
@@ -249,6 +250,11 @@ const ServicesSlugRoute = ServicesSlugRouteImport.update({
   id: '/$slug',
   path: '/$slug',
   getParentRoute: () => ServicesRoute,
+} as any)
+const QuoterequestVoiceRoute = QuoterequestVoiceRouteImport.update({
+  id: '/quoterequest_/voice',
+  path: '/quoterequest/voice',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const PaymentSuccessRoute = PaymentSuccessRouteImport.update({
   id: '/payment/success',
@@ -520,6 +526,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/profile': typeof DashboardProfileRoute
   '/dashboard/support': typeof DashboardSupportRoute
   '/payment/success': typeof PaymentSuccessRoute
+  '/quoterequest/voice': typeof QuoterequestVoiceRoute
   '/services/$slug': typeof ServicesSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/account': typeof ShopAccountRouteWithChildren
@@ -594,6 +601,7 @@ export interface FileRoutesByTo {
   '/dashboard/profile': typeof DashboardProfileRoute
   '/dashboard/support': typeof DashboardSupportRoute
   '/payment/success': typeof PaymentSuccessRoute
+  '/quoterequest/voice': typeof QuoterequestVoiceRoute
   '/services/$slug': typeof ServicesSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/cart': typeof ShopCartRoute
@@ -674,6 +682,7 @@ export interface FileRoutesById {
   '/dashboard/profile': typeof DashboardProfileRoute
   '/dashboard/support': typeof DashboardSupportRoute
   '/payment/success': typeof PaymentSuccessRoute
+  '/quoterequest_/voice': typeof QuoterequestVoiceRoute
   '/services/$slug': typeof ServicesSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/shop/account': typeof ShopAccountRouteWithChildren
@@ -753,6 +762,7 @@ export interface FileRouteTypes {
     | '/dashboard/profile'
     | '/dashboard/support'
     | '/payment/success'
+    | '/quoterequest/voice'
     | '/services/$slug'
     | '/shop/$slug'
     | '/shop/account'
@@ -827,6 +837,7 @@ export interface FileRouteTypes {
     | '/dashboard/profile'
     | '/dashboard/support'
     | '/payment/success'
+    | '/quoterequest/voice'
     | '/services/$slug'
     | '/shop/$slug'
     | '/shop/cart'
@@ -906,6 +917,7 @@ export interface FileRouteTypes {
     | '/dashboard/profile'
     | '/dashboard/support'
     | '/payment/success'
+    | '/quoterequest_/voice'
     | '/services/$slug'
     | '/shop/$slug'
     | '/shop/account'
@@ -972,6 +984,7 @@ export interface RootRouteChildren {
   TicketRoute: typeof TicketRoute
   VacanciesRoute: typeof VacanciesRoute
   PaymentSuccessRoute: typeof PaymentSuccessRoute
+  QuoterequestVoiceRoute: typeof QuoterequestVoiceRoute
   TalkAdminjobsRoute: typeof TalkAdminjobsRoute
   TrackingTokenRoute: typeof TrackingTokenRoute
   ContractsSignTokenRoute: typeof ContractsSignTokenRoute
@@ -1210,6 +1223,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/services/$slug'
       preLoaderRoute: typeof ServicesSlugRouteImport
       parentRoute: typeof ServicesRoute
+    }
+    '/quoterequest_/voice': {
+      id: '/quoterequest_/voice'
+      path: '/quoterequest/voice'
+      fullPath: '/quoterequest/voice'
+      preLoaderRoute: typeof QuoterequestVoiceRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/payment/success': {
       id: '/payment/success'
@@ -1726,6 +1746,7 @@ const rootRouteChildren: RootRouteChildren = {
   TicketRoute: TicketRoute,
   VacanciesRoute: VacanciesRoute,
   PaymentSuccessRoute: PaymentSuccessRoute,
+  QuoterequestVoiceRoute: QuoterequestVoiceRoute,
   TalkAdminjobsRoute: TalkAdminjobsRoute,
   TrackingTokenRoute: TrackingTokenRoute,
   ContractsSignTokenRoute: ContractsSignTokenRoute,

@@ -18,6 +18,7 @@ import {
   Upload,
   FileText,
   ChevronDown,
+  Mic,
 } from "lucide-react";
 import { SiteLayout } from "@/components/layout/SiteLayout";
 import { CTAButton } from "@/components/shared/CTAButton";
@@ -28,6 +29,12 @@ import ecoVan from "@/assets/images/home-eco.jpg";
 import { useAuth } from "@/contexts/AuthContext";
 import { quotesApi } from "@/lib/api";
 import { showErrorText, showInfo } from "@/lib/toast";
+import {
+  quoteSchema as schema,
+  SERVICE_OPTIONS,
+  stageQuoteForSubmit,
+  type QuoteFormData,
+} from "@/lib/booking/schema";
 
 const quoteSearchSchema = z.object({
   redirect: z.string().optional(),
@@ -38,69 +45,9 @@ export const Route = createFileRoute("/quoterequest")({
   component: QuoteRequest,
 });
 
-const schema = z
-  .object({
-    serviceType: z.enum([
-      "student-moving",
-      "residential-moving",
-      "enterprise-moving",
-      "smart-storage",
-      "sustainable-waste",
-      "freight-haulage",
-    ]),
-    name: z.string().min(2, "Required"),
-    company: z.string().optional(),
-    email: z.string().email("Invalid email").or(z.literal("")),
-    phone: z.string().optional(),
-    residentAddress: z.string().optional(),
-    destinationAddress: z.string().optional(),
-    currentPostCode: z.string().optional(),
-    destinationPostCode: z.string().optional(),
-    date: z.string().optional(),
-    storageSize: z.string().optional(),
-    freightWeight: z.string().optional(),
-    freightType: z.string().optional(),
-    additionalServices: z.array(z.string()).optional(),
-    deliveryDate: z.string().optional(),
-    description: z.string().min(15, "Please add at least 15 characters describing your request."),
-  })
-  .superRefine((data, ctx) => {
-    const isMoving = ["student-moving", "residential-moving", "enterprise-moving"].includes(
-      data.serviceType,
-    );
-    const isFreight = data.serviceType === "freight-haulage";
-    const isStorage = data.serviceType === "smart-storage";
-    const isWaste = data.serviceType === "sustainable-waste";
 
-    const addrFrom = [data.residentAddress, data.currentPostCode].filter(Boolean).join(", ");
-    if ((isMoving || isFreight || isStorage || isWaste) && addrFrom.length < 10) {
-      ctx.addIssue({
-        path: ["residentAddress"],
-        code: z.ZodIssueCode.custom,
-        message: "Please enter a more complete address (min 10 characters).",
-      });
-    }
 
-    const addrTo = [data.destinationAddress, data.destinationPostCode].filter(Boolean).join(", ");
-    if ((isMoving || isFreight) && addrTo.length < 10) {
-      ctx.addIssue({
-        path: ["destinationAddress"],
-        code: z.ZodIssueCode.custom,
-        message: "Please enter a more complete destination address (min 10 characters).",
-      });
-    }
-  });
 
-type QuoteFormData = z.infer<typeof schema>;
-
-const SERVICE_OPTIONS = [
-  { v: "student-moving", label: "Student Moving & Micro Moving With Supersonic" },
-  { v: "residential-moving", label: "Residential Moving Local & Long Distance" },
-  { v: "enterprise-moving", label: "Enterprise & Commercial Moving" },
-  { v: "smart-storage", label: "Smart Storage Solution" },
-  { v: "sustainable-waste", label: "Sustainable Waste Removal Services" },
-  { v: "freight-haulage", label: "Reliable Freight Haulage Services" },
-];
 
 const SERVICE_DETAILS: Record<string, { title: string; features: string[]; specs: string }> = {
   "student-moving": {
@@ -355,34 +302,7 @@ function QuoteRequest() {
 
     setIsSubmitting(true); // only set once we're actually proceeding
     try {
-      const moveType = data.serviceType;
-      const addressFrom = [data.residentAddress, data.currentPostCode].filter(Boolean).join(", ");
-      const addressTo = [data.destinationAddress, data.destinationPostCode]
-        .filter(Boolean)
-        .join(", ");
-
-      sessionStorage.setItem("sds_quote_draft", JSON.stringify(data));
-      sessionStorage.setItem(
-        "sds_quote_payload",
-        JSON.stringify({
-          move_type: moveType,
-          address_from: addressFrom,
-          address_to: addressTo || addressFrom,
-          description: data.description,
-          video_url: videoUrl || undefined,
-          contact_name: data.name || undefined,
-          company: data.company || undefined,
-          contact_email: data.email || undefined,
-          contact_phone: data.phone || undefined,
-          move_date: data.date || undefined,
-          delivery_date: data.deliveryDate || undefined,
-          storage_size: data.storageSize || undefined,
-          freight_weight: data.freightWeight || undefined,
-          additional_services: data.additionalServices?.length
-            ? data.additionalServices
-            : undefined,
-        }),
-      );
+      stageQuoteForSubmit(data, videoUrl);
 
       navigate({ to: "/quoteprocessing" });
     } catch {
@@ -404,6 +324,25 @@ function QuoteRequest() {
         <p className="mt-3 mb-3 max-w-2xl text-sm sm:text-base text-muted-foreground leading-5">
           Fill out the quote form below to get your journey started with supersonic dynamic services
         </p>
+
+        {step === 1 && (
+          <Link
+            to={"/quoterequest/voice" as any}
+            className="group mt-4 mb-2 flex max-w-2xl items-center gap-4 rounded-2xl border border-primary/25 bg-primary/5 p-4 transition-colors hover:border-primary/50 hover:bg-primary/10"
+          >
+            <span className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full bg-primary text-white shadow-lg shadow-primary/30">
+              <span className="absolute inset-0 animate-ping rounded-full bg-primary/30 motion-reduce:hidden" />
+              <Mic className="relative h-5 w-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold sm:text-base">Prefer to talk it through?</span>
+              <span className="block text-xs text-muted-foreground sm:text-sm">
+                Book with our voice assistant, one question at a time. Speak, tap or type.
+              </span>
+            </span>
+            <ArrowRight className="h-4 w-4 shrink-0 text-primary transition-transform group-hover:translate-x-1" />
+          </Link>
+        )}
 
         {/* Sticky progress bar - sticks just below the navbar */}
         <div className="sticky top-(--navbar-height,64px) z-30 -mx-4 sm:-mx-6 md:-mx-8 px-4 sm:px-6 md:px-8 py-4 bg-background/80 backdrop-blur-xl border-b border-white/5">
