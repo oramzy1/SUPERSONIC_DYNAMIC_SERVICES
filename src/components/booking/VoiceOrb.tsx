@@ -5,11 +5,13 @@ type Props = {
   /** Increments on every spoken word: drives the "talking" pulse. */
   tick: number;
   size?: number;
+  /** Real microphone level 0..1 while listening (bars follow your voice). */
+  level?: number;
 };
 
 /** The assistant's presence: a soft orb in the site's primary colour.
  * idle = slow breathing, speaking = pulses with each word, listening = ripples outward. */
-export function VoiceOrb({ state, tick, size = 120 }: Props) {
+export function VoiceOrb({ state, tick, size = 120, level }: Props) {
   const reduce = useReducedMotion();
   const pulse = state === "speaking" && !reduce ? 1 + ((tick % 3) + 1) * 0.035 : 1;
 
@@ -99,14 +101,20 @@ export function VoiceOrb({ state, tick, size = 120 }: Props) {
                 animate={
                   reduce
                     ? { height: "22%" }
-                    : state === "listening"
-                      ? { height: ["14%", `${28 + ((i * 17) % 22)}%`, "14%"] }
-                      : { height: `${16 + (((tick + i * 2) * 13) % 26)}%` }
+                    : state === "listening" && level !== undefined
+                      ? {
+                          height: `${14 + Math.min(1, level * (0.7 + ((i * 37) % 60) / 100)) * 56}%`,
+                        }
+                      : state === "listening"
+                        ? { height: ["14%", `${28 + ((i * 17) % 22)}%`, "14%"] }
+                        : { height: `${16 + (((tick + i * 2) * 13) % 26)}%` }
                 }
                 transition={
-                  state === "listening"
-                    ? { duration: 0.9 + i * 0.12, repeat: Infinity, ease: "easeInOut" }
-                    : { type: "spring", stiffness: 500, damping: 18 }
+                  state === "listening" && level !== undefined
+                    ? { type: "spring", stiffness: 600, damping: 20 }
+                    : state === "listening"
+                      ? { duration: 0.9 + i * 0.12, repeat: Infinity, ease: "easeInOut" }
+                      : { type: "spring", stiffness: 500, damping: 18 }
                 }
               />
             ))}

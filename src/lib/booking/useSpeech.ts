@@ -60,6 +60,48 @@ export function rankVoice(v: SpeechSynthesisVoice, lang: string): number {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Why listening isn't working, in words a customer can act on. `fatal` stops auto-listening. */
+export type MicProblem = { code: string; title: string; help: string; fatal: boolean };
+
+const PROBLEMS: Record<string, Omit<MicProblem, "code">> = {
+  "not-allowed": {
+    title: "Microphone access is blocked",
+    help: "Click the icon at the left of the address bar, set Microphone to Allow, then reload the page. On Windows, also check Settings → Privacy & security → Microphone → “Let desktop apps access your microphone”.",
+    fatal: true,
+  },
+  "audio-capture": {
+    title: "No microphone found",
+    help: "Check that a microphone is connected and not muted, and that Chrome is using it: chrome://settings/content/microphone.",
+    fatal: true,
+  },
+  network: {
+    title: "Chrome can't reach its speech service",
+    help: "Chrome sends speech to Google to turn it into text, so it needs internet access to Google. A VPN, firewall or ad blocker can block this. Try again, try Microsoft Edge, or tap and type instead.",
+    fatal: true,
+  },
+  "language-not-supported": {
+    title: "Speech recognition isn't available in this language here",
+    help: "Try Chrome or Edge with English, or tap and type instead.",
+    fatal: true,
+  },
+  "heard-no-text": {
+    title: "Your microphone works, but no words are coming back",
+    help: "Chrome can hear you, but its speech service isn't returning text. This usually means it can't reach Google (VPN, firewall, or a Chrome build without Google services such as Brave or Chromium). Try Microsoft Edge, or tap and type.",
+    fatal: true,
+  },
+  "silent-mic": {
+    title: "I can't hear any sound from your microphone",
+    help: "If you're speaking, Chrome may be using the wrong or a muted microphone. Click the microphone icon in the address bar to pick the right one, check it isn't muted, and on Windows check Settings → Privacy & security → Microphone.",
+    fatal: false,
+  },
+};
+PROBLEMS["service-not-allowed"] = PROBLEMS["not-allowed"];
+
+function problem(code: string): MicProblem | null {
+  const p = PROBLEMS[code];
+  return p ? { code, ...p } : null;
+}
 const MUTE_KEY = "sds_voice_muted";
 
 export function useSpeech(lang = "en-GB") {
@@ -83,6 +125,67 @@ export function useSpeech(lang = "en-GB") {
   });
   const speakToken = useRef(0);
   const rec = useRef<Recognition | null>(null);
+  const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
+  const problemRef = useRef<MicProblem | null>(null);
+  const [level, setLevel] = useState(0);
+  const meter = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number } | null>(null);
+  const peak = useRef(0);
+  const meterIdle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const emptyStreak = useRef({ loud: 0, silent: 0 });
+
+  const report = useCallback((p: MicProblem | null) => {
+    problemRef.current = p;
+    setMicProblem(p);
+    if (p) console.warn(`[voice] ${p.code}: ${p.title}`);
+  }, []);
+
+  /** Live input level (0..1) from the microphone, so people can see they're being heard. */
+  const startMeter = useCallback(async () => {
+    if (meter.current || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia)
+      return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AudioContext();
+      void ctx.resume();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      let last = 0;
+      const tick = (t: number) => {
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length);
+        const lvl = Math.min(1, rms * 6);
+        peak.current = Math.max(peak.current, lvl);
+        if (t - last > 80) {
+          last = t;
+          setLevel(lvl);
+        }
+        if (meter.current) meter.current.raf = requestAnimationFrame(tick);
+      };
+      meter.current = { stream, ctx, raf: requestAnimationFrame(tick) };
+    } catch (e) {
+      const name = (e as { name?: string })?.name;
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setMicBlocked(true);
+        report(problem("not-allowed"));
+      } else if (name === "NotFoundError" || name === "NotReadableError") {
+        report(problem("audio-capture"));
+      }
+    }
+  }, [report]);
+
+  const stopMeter = useCallback(() => {
+    const m = meter.current;
+    if (!m) return;
+    meter.current = null;
+    cancelAnimationFrame(m.raf);
+    m.stream.getTracks().forEach((tr) => tr.stop());
+    void m.ctx.close();
+    setLevel(0);
+  }, []);
 
   useEffect(() => {
     if (!synth) return;
@@ -174,6 +277,10 @@ export function useSpeech(lang = "en-GB") {
         let finalText = "";
         let settled = false;
         let heardAnything = false;
+        let errorCode: string | null = null;
+        peak.current = 0;
+        if (meterIdle.current) clearTimeout(meterIdle.current);
+        void startMeter();
         const quiet = opts?.quietMs
           ? setTimeout(() => {
               if (!heardAnything) {
@@ -189,6 +296,23 @@ export function useSpeech(lang = "en-GB") {
           if (settled) return;
           settled = true;
           if (quiet) clearTimeout(quiet);
+          // Release the microphone shortly after listening ends (unless listening resumes).
+          meterIdle.current = setTimeout(stopMeter, 2000);
+          // Work out why nothing came back, so the customer gets a useful message.
+          if (v) {
+            emptyStreak.current = { loud: 0, silent: 0 };
+            if (problemRef.current && !problemRef.current.fatal) report(null);
+          } else if (errorCode && PROBLEMS[errorCode]) {
+            report(problem(errorCode));
+          } else if (errorCode !== "aborted" && !opts?.quietMs && meter.current) {
+            if (peak.current > 0.12) {
+              emptyStreak.current.loud++;
+              if (emptyStreak.current.loud >= 2) report(problem("heard-no-text"));
+            } else if (peak.current < 0.015) {
+              emptyStreak.current.silent++;
+              if (emptyStreak.current.silent >= 2) report(problem("silent-mic"));
+            }
+          }
           if (rec.current === r) rec.current = null;
           setState("idle");
           resolve(v);
@@ -204,6 +328,9 @@ export function useSpeech(lang = "en-GB") {
           onInterim?.((finalText + " " + interim).trim());
         };
         r.onerror = (e: RecognitionErrorEvent) => {
+          errorCode = e?.error ?? "unknown";
+          if (errorCode !== "aborted" && errorCode !== "no-speech")
+            console.warn("[voice] recognition error:", errorCode);
           if (
             e?.error === "not-allowed" ||
             e?.error === "service-not-allowed" ||
@@ -221,7 +348,7 @@ export function useSpeech(lang = "en-GB") {
         }
       });
     },
-    [RecCtor, lang, micBlocked],
+    [RecCtor, lang, micBlocked, startMeter, stopMeter, report],
   );
 
   /** Ends listening now; whatever was already said is still delivered. */
@@ -233,7 +360,13 @@ export function useSpeech(lang = "en-GB") {
     }
   }, []);
 
-  useEffect(() => () => cancel(), [cancel]);
+  useEffect(
+    () => () => {
+      cancel();
+      stopMeter();
+    },
+    [cancel, stopMeter],
+  );
 
   return {
     canSpeak: !!synth,
@@ -248,5 +381,16 @@ export function useSpeech(lang = "en-GB") {
     listen,
     stopListening,
     cancel,
+    /** Live microphone level 0..1 (only while the meter runs). */
+    level,
+    /** Current listening problem, if any, with a customer-facing explanation. */
+    micProblem,
+    /** True when the last problem means auto-listening should stop. */
+    isBlocked: () => !!problemRef.current?.fatal,
+    clearProblem: () => {
+      emptyStreak.current = { loud: 0, silent: 0 };
+      report(null);
+    },
+    stopMeter,
   };
 }

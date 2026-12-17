@@ -41,7 +41,7 @@ import {
   type Line,
   type Step,
 } from "@/lib/booking/steps";
-import { useSpeech } from "@/lib/booking/useSpeech";
+import { useSpeech, type MicProblem } from "@/lib/booking/useSpeech";
 
 export const Route = createFileRoute("/quoterequest_/voice")({
   component: GuidedBooking,
@@ -429,6 +429,18 @@ function GuidedBooking() {
     if (id !== run.current) return;
     setInterim("");
     if (text) return H.handleUtterance(s, text, id);
+    if (speech.isBlocked()) {
+      await H.say(
+        [
+          {
+            text: "I can't hear you at the moment. Have a look at the message on screen.",
+            mood: "sorry",
+          },
+        ],
+        id,
+      );
+      return;
+    }
     const m = misses + 1;
     if (m >= MAX_SILENT_TURNS) {
       await H.say(
@@ -495,7 +507,7 @@ function GuidedBooking() {
     if (id !== run.current) return;
     setInterim("");
     if (!text) {
-      if (misses + 1 >= 3) return;
+      if (speech.isBlocked() || misses + 1 >= 3) return;
       return H.reviewTurn(id, misses + 1);
     }
     const t = ` ${normalize(text)} `;
@@ -800,7 +812,9 @@ function GuidedBooking() {
 
           {phase === "steps" && (
             <Stage key={step.id} reduce={!!reduce}>
-              {voice && <VoiceOrb state={orbState} tick={speech.wordTick} size={74} />}
+              {voice && (
+                <VoiceOrb state={orbState} tick={speech.wordTick} size={74} level={speech.level} />
+              )}
               <p className="mt-1 text-xs font-medium text-muted-foreground">
                 Question {index + 1} of {steps.length}
                 {answers.serviceType && step.id !== "service" && (
@@ -902,6 +916,22 @@ function GuidedBooking() {
                   </motion.div>
                 )}
               </AnimatePresence>
+
+              <MicProblemBanner
+                problem={speech.micProblem}
+                onRetry={() => {
+                  speech.clearProblem();
+                  if (voice) {
+                    stopVoiceTurn();
+                    void listenTurn(step, ++run.current);
+                  } else void dictate(step);
+                }}
+                onTapType={() => {
+                  speech.clearProblem();
+                  stopVoiceTurn();
+                  setVoice(false);
+                }}
+              />
 
               <AnimatePresence>
                 {error && (
@@ -1050,6 +1080,17 @@ function GuidedBooking() {
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
+          {speech.state === "listening" && (
+            <div className="mx-auto mt-2 flex max-w-xl items-center gap-2" aria-hidden="true">
+              <span className="text-[11px] text-muted-foreground">Mic</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/10">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-75"
+                  style={{ width: `${Math.round(speech.level * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
           <AnimatePresence>
             {interim && (
               <motion.p
@@ -1341,6 +1382,51 @@ function StepInput({
         </form>
       );
   }
+}
+
+function MicProblemBanner({
+  problem,
+  onRetry,
+  onTapType,
+}: {
+  problem: MicProblem | null;
+  onRetry: () => void;
+  onTapType: () => void;
+}) {
+  return (
+    <AnimatePresence>
+      {problem && (
+        <motion.div
+          role="alert"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          className="mt-5 w-full max-w-xl rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4"
+        >
+          <p className="flex items-center gap-2 text-sm font-semibold">
+            <MicOff className="h-4 w-4 shrink-0 text-amber-500" /> {problem.title}
+          </p>
+          <p className="mt-1 text-sm text-muted-foreground">{problem.help}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white"
+            >
+              <Mic className="h-4 w-4" /> Try again
+            </button>
+            <button
+              type="button"
+              onClick={onTapType}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border px-4 text-sm font-semibold"
+            >
+              <Keyboard className="h-4 w-4" /> Tap &amp; type instead
+            </button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
 }
 
 function FieldMic({
