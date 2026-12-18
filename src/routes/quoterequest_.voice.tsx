@@ -24,9 +24,10 @@ import {
   detectCommand,
   matchOption,
   matchOptionEdits,
-  normalize,
+  parseReview,
   parseYesNo,
   readSpoken,
+  stripChangeWords,
   toISODate,
   type InputKind,
 } from "@/lib/booking/parse";
@@ -34,13 +35,21 @@ import {
   activeSteps,
   linesFor,
   readBack,
-  SHORT_SERVICE,
+  shortService,
   STEPS,
   type Answers,
   type Ctx,
   type Line,
   type Step,
 } from "@/lib/booking/steps";
+import {
+  locale,
+  preferredLang,
+  rememberLang,
+  translator,
+  type Lang,
+  type Translate,
+} from "@/lib/booking/i18n";
 import { useSpeech, type MicProblem } from "@/lib/booking/useSpeech";
 
 export const Route = createFileRoute("/quoterequest_/voice")({
@@ -81,21 +90,32 @@ const RETRY_LINE: Partial<Record<Step["kind"], string>> = {
     "That didn't sound like a postcode. Could you say it again? Four numbers, then two letters.",
 };
 
-function nudgeFor(s: Step, c: Ctx): string {
+function nudgeFor(s: Step, c: Ctx, t: Translate): string {
   if (s.kind === "choice" || s.kind === "multi") {
     const first = s.options?.(c)[0]?.label.split("/")[0];
-    return `Take your time. Just read out the one you want${first ? `, like “${first}”` : ""}.`;
+    return first
+      ? t("Take your time. Just read out the one you want, like “{first}”.", { first })
+      : t("Take your time. Just read out the one you want.");
   }
-  if (s.kind === "upload") return "Tap the box to add a video, or just say skip.";
-  if (s.optional) return "Take your time. Or say skip if you'd rather leave this one.";
-  return "Take your time. Just say it whenever you're ready, or type it if that's easier.";
+  if (s.kind === "upload") return t("Tap the box to add a video, or just say skip.");
+  if (s.optional) return t("Take your time. Or say skip if you'd rather leave this one.");
+  return t("Take your time. Just say it whenever you're ready, or type it if that's easier.");
+}
+
+/** Commands in a spoken answer. In longer free text ("there's a piano in the back room") words
+ * like "back" are part of the answer, not an instruction. */
+function commandIn(s: Step, text: string) {
+  const free = ["text", "longtext"].includes(s.kind);
+  return free && text.trim().split(/\s+/).length > 4 ? null : detectCommand(text);
 }
 
 function GuidedBooking() {
   const navigate = useNavigate();
   const reduce = useReducedMotion();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
-  const speech = useSpeech("en-GB");
+  const [lang, setLang] = useState<Lang>("en");
+  const t = useMemo(() => translator(lang), [lang]);
+  const speech = useSpeech(locale(lang));
 
   const resume = useMemo(() => {
     const d = loadDraft();
@@ -115,7 +135,12 @@ function GuidedBooking() {
   const [error, setError] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [hasResume, setHasResume] = useState(!!resume);
+  const [hasResume, setHasResume] = useState(false);
+  // After mount, so the server-rendered page and the first browser render match.
+  useEffect(() => {
+    setLang(preferredLang());
+    setHasResume(!!resume);
+  }, [resume]);
 
   const answersRef = useRef(answers);
   answersRef.current = answers;
@@ -123,7 +148,7 @@ function GuidedBooking() {
   const seedBase = useMemo(() => Math.floor(Math.random() * 1000), []);
   const prevStepRef = useRef<Step | null>(null);
 
-  const steps = useMemo(() => activeSteps(answers), [answers]);
+  const steps = useMemo(() => activeSteps(answers, lang), [answers, lang]);
   const step = steps.find((s) => s.id === stepId) ?? steps[0];
   const index = steps.indexOf(step);
   const progress = phase === "review" ? 1 : phase === "intro" ? 0 : index / steps.length;
@@ -135,8 +160,9 @@ function GuidedBooking() {
       accountName: user?.full_name,
       accountEmail: user?.email,
       voice,
+      lang,
     }),
-    [answers, user, voice],
+    [answers, user, voice, lang],
   );
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
@@ -156,7 +182,7 @@ function GuidedBooking() {
 
   useEffect(() => {
     if (authLoading || isAuthenticated) return;
-    showInfo("Please sign in to request your quote.");
+    showInfo(translator(preferredLang())("Please sign in to request your quote."));
     navigate({
       to: "/login" as any,
       search: { redirect: "/quoterequest/voice" } as any,
@@ -194,7 +220,7 @@ function GuidedBooking() {
     const value = current.field ? a[current.field] : undefined;
     const msg = current.validate?.(value, a) ?? null;
     if (msg) {
-      setError(msg);
+      setError(t(msg));
       return false;
     }
     if (
@@ -203,11 +229,11 @@ function GuidedBooking() {
       current.kind !== "upload" &&
       isEmpty(value)
     ) {
-      setError("Please answer this one before we continue.");
+      setError(t("Please answer this one before we continue."));
       return false;
     }
     if (current.kind === "account" && a.useAccount === undefined) {
-      setError("Please choose one of the options.");
+      setError(t("Please choose one of the options."));
       return false;
     }
     const list = activeSteps(a);
@@ -295,16 +321,16 @@ function GuidedBooking() {
     const shown =
       s.kind === "choice"
         ? (s.options?.(ctxRef.current).find((o) => o.v === value)?.label ?? String(value))
-        : readBack(s, value);
+        : readBack(s, value, lang);
     const tip = !explained.current;
     explained.current = true;
     const line =
       s.kind === "longtext"
         ? tip
-          ? "Got that. Keep talking to add more, or I'll save it in a moment."
-          : "Got it. Anything to add?"
+          ? t("Got that. Keep talking to add more, or I'll save it in a moment.")
+          : t("Got it. Anything to add?")
         : tip
-          ? `${shown}. I'll save that, unless you say no.`
+          ? t("{shown}. I'll save that, unless you say no.", { shown })
           : `${shown}.`;
     if (!(await H.say([{ text: line, mood: "curious" }], id))) return;
     if (!speech.canListen) return; // no microphone: the card waits for a tap
@@ -316,12 +342,12 @@ function GuidedBooking() {
     const n = text.trim().split(/\s+/).length;
     const yn = parseYesNo(text);
     if (yn === true && n <= 4) return H.commitAndAdvance(s.field, value);
-    const cmd = detectCommand(text);
+    const cmd = commandIn(s, text);
     if (cmd === "back") return H.back();
     if (cmd === "stop") return H.stopVoiceTurn();
     if (yn === false && n <= 3) {
       setHeard(null);
-      if (await H.say([{ text: "Okay, tell me again.", mood: "calm" }], id))
+      if (await H.say([{ text: t("Okay, tell me again."), mood: "calm" }], id))
         return H.listenTurn(s, id);
       return;
     }
@@ -335,7 +361,7 @@ function GuidedBooking() {
     const H = h.current;
     setThinking(true);
     setTimeout(() => setThinking(false), 400);
-    const cmd = detectCommand(text);
+    const cmd = commandIn(s, text);
     if (cmd === "back") return H.back();
     if (cmd === "stop") return H.stopVoiceTurn();
     if (cmd === "repeat") {
@@ -359,10 +385,10 @@ function GuidedBooking() {
     switch (s.kind) {
       case "choice": {
         const r = matchOption(text, opts);
-        if (!r) return retry("Hmm, which one was that? You can read out any of the options.");
+        if (!r) return retry(t("Hmm, which one was that? You can read out any of the options."));
         if ("ambiguous" in r) {
           const [x, y] = r.ambiguous.map((v) => opts.find((o) => o.v === v)?.label ?? v);
-          return retry(`Did you mean ${x}, or ${y}?`);
+          return retry(t("Did you mean {x}, or {y}?", { x, y }));
         }
         if (r.confident) return H.commitAndAdvance(s.field, r.value);
         return H.softConfirm(s, r.value, id);
@@ -371,7 +397,7 @@ function GuidedBooking() {
         const edits = matchOptionEdits(text, opts);
         if (!edits) {
           if (parseYesNo(text) === false) return H.commitAndAdvance(undefined, undefined);
-          return retry("Which of these would you like? Read any of them out, or say none.");
+          return retry(t("Which of these would you like? Read any of them out, or say none."));
         }
         if (edits.none) return H.commitAndAdvance(s.field, []);
         const cur = answersRef.current.additionalServices ?? [];
@@ -381,14 +407,14 @@ function GuidedBooking() {
           vs
             .map((v) => opts.find((o) => o.v === v)?.label.split("/")[0])
             .filter(Boolean)
-            .join(" and ");
+            .join(t(" and "));
         const said = [
-          edits.add.length ? `Added ${names(edits.add)}.` : "",
-          edits.remove.length ? `Removed ${names(edits.remove)}.` : "",
+          edits.add.length ? t("Added {names}.", { names: names(edits.add) }) : "",
+          edits.remove.length ? t("Removed {names}.", { names: names(edits.remove) }) : "",
         ].join(" ");
         if (
           await H.say(
-            [{ text: `${said} Anything else, or shall we carry on?`, mood: "bright" }],
+            [{ text: `${said} ${t("Anything else, or shall we carry on?")}`, mood: "bright" }],
             id,
           )
         )
@@ -398,14 +424,14 @@ function GuidedBooking() {
       case "account": {
         const yn = parseYesNo(text);
         if (yn === null)
-          return retry("Shall I use those details? Just say yes, or different details.");
+          return retry(t("Shall I use those details? Just say yes, or different details."));
         return H.chooseAccount(yn);
       }
       case "upload": {
         if (parseYesNo(text) === false) return H.commitAndAdvance(undefined, undefined);
         if (
           await H.say(
-            [{ text: "Tap the box to pick a video, or just say skip.", mood: "calm" }],
+            [{ text: t("Tap the box to add a video, or just say skip."), mood: "calm" }],
             id,
           )
         )
@@ -414,7 +440,7 @@ function GuidedBooking() {
       }
       default: {
         const r = readSpoken(inputKindFor(s), text);
-        if (!r) return retry(RETRY_LINE[s.kind] ?? "Sorry, could you say that again?");
+        if (!r) return retry(t(RETRY_LINE[s.kind] ?? "Sorry, could you say that again?"));
         if (r.sure) return H.commitAndAdvance(s.field, r.value);
         return H.softConfirm(s, r.value, id);
       }
@@ -433,7 +459,7 @@ function GuidedBooking() {
       await H.say(
         [
           {
-            text: "I can't hear you at the moment. Have a look at the message on screen.",
+            text: t("I can't hear you at the moment. Have a look at the message on screen."),
             mood: "sorry",
           },
         ],
@@ -444,12 +470,17 @@ function GuidedBooking() {
     const m = misses + 1;
     if (m >= MAX_SILENT_TURNS) {
       await H.say(
-        [{ text: "I'll pause for now. Tap the microphone whenever you're ready.", mood: "calm" }],
+        [
+          {
+            text: t("I'll pause for now. Tap the microphone whenever you're ready."),
+            mood: "calm",
+          },
+        ],
         id,
       );
       return;
     }
-    if (m === 2 && !(await H.say([{ text: nudgeFor(s, ctxRef.current), mood: "calm" }], id)))
+    if (m === 2 && !(await H.say([{ text: nudgeFor(s, ctxRef.current, t), mood: "calm" }], id)))
       return;
     return H.listenTurn(s, id, m);
   };
@@ -475,11 +506,11 @@ function GuidedBooking() {
         if (s.field) setField(s.field, r.value);
         return;
       }
-      return setError("I couldn't tell which option that was. Try reading it out, or tap it.");
+      return setError(t("I couldn't tell which option that was. Try reading it out, or tap it."));
     }
     if (s.kind === "multi") {
       const edits = matchOptionEdits(text, opts);
-      if (!edits) return setError("I couldn't tell which options you meant. Tap them instead.");
+      if (!edits) return setError(t("I couldn't tell which options you meant. Tap them instead."));
       const cur = answersRef.current.additionalServices ?? [];
       return setField(
         "additionalServices",
@@ -494,7 +525,8 @@ function GuidedBooking() {
       return;
     }
     const r = readSpoken(inputKindFor(s), text);
-    if (!r || !s.field) return setError(RETRY_LINE[s.kind] ?? "Sorry, I didn't catch that.");
+    if (!r || !s.field)
+      return setError(t(RETRY_LINE[s.kind] ?? "Sorry, could you say that again?"));
     const cur = String(answersRef.current[s.field] ?? "").trim();
     setField(s.field, s.kind === "longtext" && cur ? `${cur} ${r.value}` : r.value);
   };
@@ -510,29 +542,19 @@ function GuidedBooking() {
       if (speech.isBlocked() || misses + 1 >= 3) return;
       return H.reviewTurn(id, misses + 1);
     }
-    const t = ` ${normalize(text)} `;
-    const wantsChange = /(change|edit|fix|update|wrong|correct the|not right)/.test(t);
-    if (
-      !wantsChange &&
-      /( send| submit| book it| go ahead| looks good| all good| that s right| perfect| yes| confirm| done)/.test(
-        t,
-      )
-    ) {
-      await H.say([{ text: "Sending it now. Thank you!", mood: "bright" }], id);
+    if (parseReview(text) === "send") {
+      await H.say([{ text: t("Sending it now. Thank you!"), mood: "bright" }], id);
       return H.submit();
     }
-    const list = activeSteps(answersRef.current).map((st) => ({
+    const list = activeSteps(answersRef.current, lang).map((st) => ({
       v: st.id,
-      label: REVIEW_LABEL[st.id] ?? st.id,
-      synonyms: REVIEW_SYNONYMS[st.id] ?? [],
+      label: t(REVIEW_LABEL[st.id] ?? st.id),
+      synonyms: (lang === "nl" ? REVIEW_SYNONYMS_NL : REVIEW_SYNONYMS)[st.id] ?? [],
     }));
-    const r = matchOption(
-      t.replace(/ (change|edit|fix|update|the|my|please|wrong|is|correct) /g, " "),
-      list,
-    );
+    const r = matchOption(stripChangeWords(text), list);
     if (r && "value" in r) {
-      const label = (REVIEW_LABEL[r.value] ?? "that").toLowerCase();
-      await H.say([{ text: `Sure, let's change the ${label}.`, mood: "warm" }], id);
+      const label = t(REVIEW_LABEL[r.value] ?? r.value).toLowerCase();
+      await H.say([{ text: t("Sure, let's change this: {label}.", { label }), mood: "warm" }], id);
       setReturnToReview(true);
       setPhase("steps");
       return goTo(r.value, { pushHistory: false });
@@ -541,7 +563,7 @@ function GuidedBooking() {
       await H.say(
         [
           {
-            text: "Say send it when you're happy, or tell me what to change, like the date.",
+            text: t("Say send it when you're happy, or tell me what to change, like the date."),
             mood: "calm",
           },
         ],
@@ -597,7 +619,7 @@ function GuidedBooking() {
       run.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stepId, phase, voice]);
+  }, [stepId, phase, voice, lang]);
 
   useEffect(() => {
     if (phase !== "review" || !voice) return;
@@ -605,9 +627,9 @@ function GuidedBooking() {
     (async () => {
       const ok = await h.current.say(
         [
-          { text: "That's everything!", mood: "bright" },
+          { text: t("That's everything!"), mood: "bright" },
           {
-            text: "Have a quick look. Say send it when you're happy, or tell me what to change.",
+            text: t("Have a quick look. Say send it when you're happy, or tell me what to change."),
             mood: "warm",
           },
         ],
@@ -616,7 +638,18 @@ function GuidedBooking() {
       if (ok) await h.current.reviewTurn(id);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, lang]);
+
+  const changeLang = (next: Lang) => {
+    if (next === lang) return;
+    stopVoiceTurn();
+    speech.clearProblem();
+    setError(null);
+    setHeard(null);
+    prevStepRef.current = null; // just ask the question again, without reacting to the last answer
+    rememberLang(next);
+    setLang(next);
+  };
 
   // ── Start / submit ──
   const start = (withVoice: boolean) => {
@@ -666,7 +699,7 @@ function GuidedBooking() {
       const target =
         activeSteps(a).find((s) => s.field === field) ??
         (field === "name" || field === "email" ? STEPS.find((s) => s.id === "account") : undefined);
-      showErrorText(issue?.message ?? "Please check your answers.");
+      showErrorText(t(issue?.message ?? "Please check your answers."));
       if (target) {
         setPhase("steps");
         setReturnToReview(true);
@@ -690,7 +723,10 @@ function GuidedBooking() {
   const orbState = thinking ? "thinking" : speech.state;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col overflow-clip bg-background text-foreground">
+    <div
+      lang={lang}
+      className="fixed inset-0 z-50 flex flex-col overflow-clip bg-background text-foreground"
+    >
       {/* Ambient background in the brand colour */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
         <motion.div
@@ -719,16 +755,17 @@ function GuidedBooking() {
             transition={{ type: "spring", stiffness: 120, damping: 20 }}
           />
         </div>
+        {phase !== "intro" && <LangSwitch lang={lang} onChange={changeLang} compact />}
         {speech.canSpeak && phase !== "intro" && (
           <IconButton
-            label={speech.muted ? "Unmute assistant" : "Mute assistant"}
+            label={speech.muted ? t("Unmute assistant") : t("Mute assistant")}
             onClick={() => speech.setMuted(!speech.muted)}
           >
             {speech.muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
           </IconButton>
         )}
         <IconButton
-          label="Exit to the classic form"
+          label={t("Exit to the classic form")}
           onClick={() => {
             speech.cancel();
             navigate({ to: "/quoterequest" as any });
@@ -743,35 +780,37 @@ function GuidedBooking() {
           {phase === "intro" && (
             <Stage key="intro" reduce={!!reduce}>
               <VoiceOrb state="idle" tick={0} size={130} />
-              <h1 className="mt-2 text-center font-display text-3xl font-bold sm:text-5xl">
+              <LangSwitch lang={lang} onChange={changeLang} />
+              <h1 className="mt-5 text-center font-display text-3xl font-bold sm:text-5xl">
                 {user?.full_name
-                  ? `Hi ${user.full_name.split(" ")[0]}, let's book together`
-                  : "Let's book together"}
+                  ? t("Hi {name}, let's book together", { name: user.full_name.split(" ")[0] })
+                  : t("Let's book together")}
               </h1>
               <p className="mt-3 max-w-md text-center text-muted-foreground">
-                I'll ask the same questions as our quote form, one at a time. Just talk to me: read
-                out an option, say your postcode, describe the job. Tapping and typing still work
-                whenever you prefer.
+                {t(
+                  "I'll ask the same questions as our quote form, one at a time. Just talk to me: read out an option, say your postcode, describe the job. Tapping and typing still work whenever you prefer.",
+                )}
               </p>
               <div className="mt-8 flex w-full max-w-sm flex-col gap-3">
                 {hasResume && (
                   <p className="text-center text-sm font-medium text-foreground/80">
-                    You have a booking in progress. Pick up where you left off?
+                    {t("You have a booking in progress. Pick up where you left off?")}
                   </p>
                 )}
                 {speech.canListen ? (
                   <PrimaryButton onClick={() => start(true)}>
-                    <Mic className="h-5 w-5" /> {hasResume ? "Continue by voice" : "Start talking"}
+                    <Mic className="h-5 w-5" />{" "}
+                    {hasResume ? t("Continue by voice") : t("Start talking")}
                   </PrimaryButton>
                 ) : speech.canSpeak ? (
                   <PrimaryButton onClick={() => start(true)}>
                     <Volume2 className="h-5 w-5" />{" "}
-                    {hasResume ? "Continue, read to me" : "Read questions to me"}
+                    {hasResume ? t("Continue, read to me") : t("Read questions to me")}
                   </PrimaryButton>
                 ) : null}
                 <SecondaryButton onClick={() => start(false)}>
                   <Keyboard className="h-5 w-5" />{" "}
-                  {hasResume ? "Continue by tap & type" : "I'd rather tap & type"}
+                  {hasResume ? t("Continue by tap & type") : t("I'd rather tap & type")}
                 </SecondaryButton>
                 {hasResume && (
                   <button
@@ -779,16 +818,17 @@ function GuidedBooking() {
                     onClick={startOver}
                     className="min-h-11 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
-                    Start over
+                    {t("Start over")}
                   </button>
                 )}
               </div>
               {speech.canListen && (
                 <p className="mt-6 max-w-md text-center text-xs text-muted-foreground">
-                  Voice answers are turned into text by your browser's speech service (Google in
-                  Chrome, Apple in Safari). We only keep the text answers. See our{" "}
+                  {t(
+                    "Voice answers are turned into text by your browser's speech service (Google in Chrome, Apple in Safari). We only keep the text answers. See our",
+                  )}{" "}
                   <Link to="/privacy" className="underline underline-offset-2">
-                    privacy policy
+                    {t("privacy policy")}
                   </Link>
                   .
                 </p>
@@ -796,16 +836,19 @@ function GuidedBooking() {
               {!speech.canListen && speech.canSpeak && (
                 <p className="mt-6 max-w-md text-center text-xs text-muted-foreground">
                   {speech.micBlocked
-                    ? "Microphone access is blocked, so"
-                    : "This browser can't listen yet, so"}{" "}
-                  I'll read the questions and you can tap or type the answers.
+                    ? t(
+                        "Microphone access is blocked, so I'll read the questions and you can tap or type the answers.",
+                      )
+                    : t(
+                        "This browser can't listen yet, so I'll read the questions and you can tap or type the answers.",
+                      )}
                 </p>
               )}
               <Link
                 to={"/quoterequest" as any}
                 className="mt-4 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
               >
-                Use the classic form instead
+                {t("Use the classic form instead")}
               </Link>
             </Stage>
           )}
@@ -816,9 +859,9 @@ function GuidedBooking() {
                 <VoiceOrb state={orbState} tick={speech.wordTick} size={74} level={speech.level} />
               )}
               <p className="mt-1 text-xs font-medium text-muted-foreground">
-                Question {index + 1} of {steps.length}
+                {t("Question {i} of {n}", { i: index + 1, n: steps.length })}
                 {answers.serviceType && step.id !== "service" && (
-                  <> · {SHORT_SERVICE[answers.serviceType]}</>
+                  <> · {shortService(answers.serviceType, lang)}</>
                 )}
               </p>
               <h2
@@ -835,6 +878,7 @@ function GuidedBooking() {
                 <StepInput
                   step={step}
                   ctx={ctx}
+                  t={t}
                   answers={answers}
                   setField={setField}
                   onPick={(v) => {
@@ -872,8 +916,8 @@ function GuidedBooking() {
                   >
                     <p className="text-xs font-medium text-muted-foreground">
                       {heard.auto
-                        ? "Saving this in a moment. Say “no” or the right answer to change it"
-                        : "I heard"}
+                        ? t("Saving this in a moment. Say “no” or the right answer to change it")
+                        : t("I heard")}
                     </p>
                     <p className="mt-1 text-lg font-semibold">
                       {step.kind === "choice"
@@ -899,7 +943,7 @@ function GuidedBooking() {
                           commitAndAdvance(step.field, heard.value);
                         }}
                       >
-                        <Check className="h-4 w-4" /> Correct
+                        <Check className="h-4 w-4" /> {t("Correct")}
                       </button>
                       <button
                         type="button"
@@ -910,7 +954,7 @@ function GuidedBooking() {
                           setHeard(null);
                         }}
                       >
-                        <Pencil className="h-4 w-4" /> Edit
+                        <Pencil className="h-4 w-4" /> {t("Edit")}
                       </button>
                     </div>
                   </motion.div>
@@ -918,6 +962,7 @@ function GuidedBooking() {
               </AnimatePresence>
 
               <MicProblemBanner
+                t={t}
                 problem={speech.micProblem}
                 onRetry={() => {
                   speech.clearProblem();
@@ -952,15 +997,15 @@ function GuidedBooking() {
           {phase === "review" && (
             <Stage key="review" reduce={!!reduce}>
               <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">
-                Check your request
+                {t("Check your request")}
               </h2>
               <p className="mt-2 text-center text-sm text-muted-foreground">
                 {voice && speech.canListen
-                  ? "Tap any answer to change it, or just tell me."
-                  : "Tap any answer to change it."}
+                  ? t("Tap any answer to change it, or just tell me.")
+                  : t("Tap any answer to change it.")}
               </p>
               <ul className="mt-6 w-full max-w-xl divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface">
-                {activeSteps(answers).map((s, i) => (
+                {steps.map((s, i) => (
                   <motion.li
                     key={s.id}
                     initial={{ opacity: 0, y: 8 }}
@@ -977,10 +1022,10 @@ function GuidedBooking() {
                       }}
                     >
                       <span className="text-sm text-muted-foreground">
-                        {REVIEW_LABEL[s.id] ?? s.id}
+                        {t(REVIEW_LABEL[s.id] ?? s.id)}
                       </span>
                       <span className="max-w-[55%] text-right text-sm font-semibold break-words">
-                        {summary(s, answers, ctx)}
+                        {summary(s, answers, ctx, t)}
                       </span>
                     </button>
                   </motion.li>
@@ -1000,8 +1045,8 @@ function GuidedBooking() {
                   >
                     <Mic className="h-4 w-4" />
                     {speech.state === "listening"
-                      ? "Listening…"
-                      : "Say “send it”, or what to change"}
+                      ? t("Listening…")
+                      : t("Say “send it”, or what to change")}
                   </motion.button>
                   <AnimatePresence>
                     {interim && (
@@ -1020,10 +1065,10 @@ function GuidedBooking() {
               <div className="mt-6 w-full max-w-xl">
                 <PrimaryButton onClick={submit} disabled={submitting}>
                   {submitting ? (
-                    "Sending…"
+                    t("Sending…")
                   ) : (
                     <>
-                      Send my request <ArrowRight className="h-5 w-5" />
+                      {t("Send my request")} <ArrowRight className="h-5 w-5" />
                     </>
                   )}
                 </PrimaryButton>
@@ -1042,14 +1087,16 @@ function GuidedBooking() {
               onClick={back}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:text-foreground"
             >
-              <ArrowLeft className="h-4 w-4" /> Back
+              <ArrowLeft className="h-4 w-4" /> {t("Back")}
             </button>
             <div className="flex flex-1 justify-center">
               {voice && speech.canListen && step.kind !== "upload" && (
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.92 }}
-                  aria-label={speech.state === "listening" ? "Stop listening" : "Answer by voice"}
+                  aria-label={
+                    speech.state === "listening" ? t("Stop listening") : t("Answer by voice")
+                  }
                   onClick={() => {
                     if (speech.state === "listening" || speech.state === "speaking")
                       return stopVoiceTurn();
@@ -1075,14 +1122,14 @@ function GuidedBooking() {
               className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-white shadow-md shadow-primary/20 transition-transform active:scale-95"
             >
               {step.optional && isEmpty(step.field ? answers[step.field] : answers.videoUrl)
-                ? "Skip"
-                : "Continue"}{" "}
+                ? t("Skip")
+                : t("Continue")}{" "}
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
           {speech.state === "listening" && (
             <div className="mx-auto mt-2 flex max-w-xl items-center gap-2" aria-hidden="true">
-              <span className="text-[11px] text-muted-foreground">Mic</span>
+              <span className="text-[11px] text-muted-foreground">{t("Mic")}</span>
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/10">
                 <div
                   className="h-full rounded-full bg-primary transition-[width] duration-75"
@@ -1158,6 +1205,70 @@ const REVIEW_SYNONYMS: Record<string, string[]> = {
   phone: ["phone", "number", "phone number", "telephone"],
 };
 
+const REVIEW_SYNONYMS_NL: Record<string, string[]> = {
+  service: ["dienst", "soort dienst"],
+  fromPostcode: [
+    "postcode",
+    "vertrekpostcode",
+    "ophaalpostcode",
+    "oude postcode",
+    "eerste postcode",
+  ],
+  fromAddress: ["adres", "vertrekadres", "ophaaladres", "oude adres", "huidige adres"],
+  toPostcode: ["nieuwe postcode", "bezorgpostcode", "bestemmingspostcode", "tweede postcode"],
+  toAddress: ["nieuwe adres", "bezorgadres", "bestemmingsadres", "tweede adres"],
+  date: ["datum", "verhuisdatum", "ophaaldatum", "startdatum", "begindatum", "dag"],
+  deliveryDate: ["einddatum", "leverdatum", "bezorgdatum"],
+  storageSize: ["maat", "grootte", "ruimte", "opslagruimte", "formaat"],
+  freightWeight: ["gewicht", "hoe zwaar", "kilo"],
+  extras: ["extra", "extra s", "extra diensten", "opties"],
+  description: ["details", "omschrijving", "beschrijving", "toelichting"],
+  video: ["video", "filmpje"],
+  account: ["contact", "gegevens", "contactgegevens"],
+  name: ["naam"],
+  email: ["email", "e mail", "mailadres", "e mailadres"],
+  company: ["bedrijf", "bedrijfsnaam"],
+  phone: ["telefoon", "nummer", "telefoonnummer"],
+};
+
+/** English / Dutch. Each label is written in its own language so people recognise theirs. */
+function LangSwitch({
+  lang,
+  onChange,
+  compact,
+}: {
+  lang: Lang;
+  onChange: (l: Lang) => void;
+  compact?: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Language / Taal"
+      className="flex shrink-0 rounded-full border border-border bg-surface p-0.5"
+    >
+      {(
+        [
+          ["nl", "Nederlands"],
+          ["en", "English"],
+        ] as const
+      ).map(([l, name]) => (
+        <button
+          key={l}
+          type="button"
+          lang={l}
+          aria-label={name}
+          aria-pressed={lang === l}
+          onClick={() => onChange(l)}
+          className={`min-h-10 rounded-full text-sm font-semibold transition-colors ${compact ? "px-3" : "px-5"} ${lang === l ? "bg-primary text-white" : "text-muted-foreground hover:text-foreground"}`}
+        >
+          {compact ? l.toUpperCase() : name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Stage({ children, reduce }: { children: ReactNode; reduce: boolean }) {
   return (
     <motion.section
@@ -1183,7 +1294,9 @@ function StepInput({
   onFocusInput,
   autoFocus,
   mic,
+  t,
 }: {
+  t: Translate;
   autoFocus?: boolean;
   /** Speak instead of typing: shown when the browser can listen. */
   mic?: { listening: boolean; onClick: () => void; showForChoices: boolean };
@@ -1249,7 +1362,7 @@ function StepInput({
                 className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors ${mic.listening ? "border-red-500/50 bg-red-500/10 text-red-500" : "border-primary/30 bg-primary/5 text-primary hover:bg-primary/10"}`}
               >
                 <Mic className="h-4 w-4" />
-                {mic.listening ? "Listening… read out your choice" : "Say it instead"}
+                {mic.listening ? t("Listening… read out your choice") : t("Say it instead")}
               </button>
             </div>
           )}
@@ -1304,16 +1417,20 @@ function StepInput({
             <p className="text-sm text-muted-foreground">{ctx.accountEmail}</p>
           </div>
           <PrimaryButton onClick={() => onAccount(true)}>
-            <Check className="h-5 w-5" /> Yes, use these
+            <Check className="h-5 w-5" /> {t("Yes, use these")}
           </PrimaryButton>
           <SecondaryButton onClick={() => onAccount(false)}>
-            <Pencil className="h-5 w-5" /> Use different details
+            <Pencil className="h-5 w-5" /> {t("Use different details")}
           </SecondaryButton>
         </div>
       );
     case "upload":
       return (
-        <VideoUpload value={answers.videoUrl ?? null} onChange={(v) => setField("videoUrl", v)} />
+        <VideoUpload
+          t={t}
+          value={answers.videoUrl ?? null}
+          onChange={(v) => setField("videoUrl", v)}
+        />
       );
     case "longtext":
       return (
@@ -1325,13 +1442,13 @@ function StepInput({
               rows={5}
               className={inputCls + " resize-none" + (mic ? " pr-16" : "")}
               placeholder={
-                mic ? `${step.placeholder} (or tap the mic and say it)` : step.placeholder
+                mic ? `${step.placeholder} ${t("(or tap the mic and say it)")}` : step.placeholder
               }
               value={String(value ?? "")}
               onFocus={onFocusInput}
               onChange={(e) => step.field && setField(step.field, e.target.value)}
             />
-            {mic && <FieldMic {...mic} className="absolute right-3 top-3" />}
+            {mic && <FieldMic {...mic} t={t} className="absolute right-3 top-3" />}
           </div>
           <p className="mt-1 text-right text-xs text-muted-foreground">
             {String(value ?? "").trim().length}/15+
@@ -1378,7 +1495,9 @@ function StepInput({
             onFocus={onFocusInput}
             onChange={(e) => step.field && setField(step.field, e.target.value)}
           />
-          {mic && <FieldMic {...mic} className="absolute right-2.5 top-1/2 -translate-y-1/2" />}
+          {mic && (
+            <FieldMic {...mic} t={t} className="absolute right-2.5 top-1/2 -translate-y-1/2" />
+          )}
         </form>
       );
   }
@@ -1388,7 +1507,9 @@ function MicProblemBanner({
   problem,
   onRetry,
   onTapType,
+  t,
 }: {
+  t: Translate;
   problem: MicProblem | null;
   onRetry: () => void;
   onTapType: () => void;
@@ -1404,23 +1525,23 @@ function MicProblemBanner({
           className="mt-5 w-full max-w-xl rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4"
         >
           <p className="flex items-center gap-2 text-sm font-semibold">
-            <MicOff className="h-4 w-4 shrink-0 text-amber-500" /> {problem.title}
+            <MicOff className="h-4 w-4 shrink-0 text-amber-500" /> {t(problem.title)}
           </p>
-          <p className="mt-1 text-sm text-muted-foreground">{problem.help}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t(problem.help)}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={onRetry}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white"
             >
-              <Mic className="h-4 w-4" /> Try again
+              <Mic className="h-4 w-4" /> {t("Try again")}
             </button>
             <button
               type="button"
               onClick={onTapType}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border px-4 text-sm font-semibold"
             >
-              <Keyboard className="h-4 w-4" /> Tap &amp; type instead
+              <Keyboard className="h-4 w-4" /> {t("Tap & type instead")}
             </button>
           </div>
         </motion.div>
@@ -1433,7 +1554,9 @@ function FieldMic({
   listening,
   onClick,
   className = "",
+  t,
 }: {
+  t: Translate;
   listening: boolean;
   onClick: () => void;
   className?: string;
@@ -1443,8 +1566,8 @@ function FieldMic({
       type="button"
       whileTap={{ scale: 0.9 }}
       onClick={onClick}
-      aria-label={listening ? "Listening, tap to stop" : "Speak instead of typing"}
-      title={listening ? "Listening…" : "Speak instead of typing"}
+      aria-label={listening ? t("Listening, tap to stop") : t("Speak instead of typing")}
+      title={listening ? t("Listening…") : t("Speak instead of typing")}
       className={`grid h-11 w-11 place-items-center rounded-xl transition-colors ${listening ? "bg-red-500 text-white" : "bg-primary text-white shadow-md shadow-primary/25 hover:brightness-110"} ${className}`}
     >
       {listening ? (
@@ -1463,7 +1586,9 @@ function FieldMic({
 function VideoUpload({
   value,
   onChange,
+  t,
 }: {
+  t: Translate;
   value: string | null;
   onChange: (v: string | null) => void;
 }) {
@@ -1482,7 +1607,7 @@ function VideoUpload({
       if (!res.ok) throw new Error(String(res.status));
       onChange(presigned.url.split("?")[0]);
     } catch {
-      showErrorText("Failed to upload video. Please try again.");
+      showErrorText(t("Failed to upload video. Please try again."));
       setName("");
     } finally {
       setBusy(false);
@@ -1511,17 +1636,19 @@ function VideoUpload({
         <Upload className="h-8 w-8 text-muted-foreground" />
       )}
       <span className="font-semibold">
-        {busy ? "Uploading…" : value ? "Video added" : "Choose a video"}
+        {busy ? t("Uploading…") : value ? t("Video added") : t("Choose a video")}
       </span>
-      <span className="text-sm text-muted-foreground">{name || "MP4, MOV or WebM"}</span>
+      <span className="text-sm text-muted-foreground">{name || t("MP4, MOV or WebM")}</span>
     </label>
   );
 }
 
-function summary(s: Step, a: Answers, c: Ctx): string {
+function summary(s: Step, a: Answers, c: Ctx, t: Translate): string {
   if (s.kind === "account")
-    return a.useAccount ? `${c.accountName ?? ""} · ${c.accountEmail ?? ""}` : "Different details";
-  if (s.kind === "upload") return a.videoUrl ? "Added" : "—";
+    return a.useAccount
+      ? `${c.accountName ?? ""} · ${c.accountEmail ?? ""}`
+      : t("Different details");
+  if (s.kind === "upload") return a.videoUrl ? t("Added") : "—";
   const v = s.field ? a[s.field] : undefined;
   if (isEmpty(v)) return "—";
   const opts = s.options?.(c) ?? [];
@@ -1529,7 +1656,7 @@ function summary(s: Step, a: Answers, c: Ctx): string {
     return [...new Set(v.map((x) => opts.find((o) => o.v === x)?.label ?? x))].join(", ");
   if (s.kind === "choice") return opts.find((o) => o.v === v)?.label ?? String(v);
   if (s.kind === "date")
-    return new Date(`${v}T12:00:00`).toLocaleDateString("en-GB", {
+    return new Date(`${v}T12:00:00`).toLocaleDateString(locale(c.lang), {
       day: "numeric",
       month: "long",
       year: "numeric",

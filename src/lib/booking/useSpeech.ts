@@ -46,8 +46,9 @@ export function rankVoice(v: SpeechSynthesisVoice, lang: string): number {
   if (NOVELTY.test(v.name)) return -1000;
   let s = 0;
   const base = lang.split("-")[0];
-  if (v.lang?.toLowerCase() === lang.toLowerCase()) s += 30;
-  else if (v.lang?.toLowerCase().startsWith(base)) s += 15;
+  const voiceLang = (v.lang ?? "").replace("_", "-").toLowerCase(); // Android writes "nl_NL"
+  if (voiceLang === lang.toLowerCase()) s += 30;
+  else if (voiceLang.startsWith(base)) s += 15;
   else return -500;
   if (/natural/i.test(v.name)) s += 100;
   if (/neural/i.test(v.name)) s += 90;
@@ -57,6 +58,11 @@ export function rankVoice(v: SpeechSynthesisVoice, lang: string): number {
   if (PLEASANT.test(v.name)) s += 15;
   if (/female/i.test(v.name)) s += 3;
   return s;
+}
+
+function bestVoice(synth: SpeechSynthesis, lang: string): SpeechSynthesisVoice | null {
+  const best = [...synth.getVoices()].sort((a, b) => rankVoice(b, lang) - rankVoice(a, lang))[0];
+  return best && rankVoice(best, lang) > -500 ? best : null;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -82,7 +88,7 @@ const PROBLEMS: Record<string, Omit<MicProblem, "code">> = {
   },
   "language-not-supported": {
     title: "Speech recognition isn't available in this language here",
-    help: "Try Chrome or Edge with English, or tap and type instead.",
+    help: "Try the latest Chrome or Edge, or tap and type instead.",
     fatal: true,
   },
   "heard-no-text": {
@@ -116,6 +122,9 @@ export function useSpeech(lang = "en-GB") {
   const [state, setState] = useState<"idle" | "speaking" | "listening">("idle");
   const [wordTick, setWordTick] = useState(0);
   const [micBlocked, setMicBlocked] = useState(false);
+  // Support is reported only after mount: the server can't know it, and the first render must match.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const [muted, setMutedState] = useState<boolean>(() => {
     try {
       return typeof window !== "undefined" && localStorage.getItem(MUTE_KEY) === "1";
@@ -189,12 +198,7 @@ export function useSpeech(lang = "en-GB") {
 
   useEffect(() => {
     if (!synth) return;
-    const choose = () => {
-      const voices = synth.getVoices();
-      if (!voices.length) return;
-      const best = [...voices].sort((a, b) => rankVoice(b, lang) - rankVoice(a, lang))[0];
-      setVoice(best && rankVoice(best, lang) > -500 ? best : null);
-    };
+    const choose = () => setVoice(bestVoice(synth, lang));
     choose();
     synth.addEventListener?.("voiceschanged", choose);
     return () => synth.removeEventListener?.("voiceschanged", choose);
@@ -230,6 +234,8 @@ export function useSpeech(lang = "en-GB") {
     async (lines: Line[]) => {
       if (!synth || muted || !lines.length) return;
       const token = ++speakToken.current;
+      // Picked now, not from state: right after a language switch the state is one render behind.
+      const voice = bestVoice(synth, lang);
       synth.cancel();
       setState("speaking");
       for (const line of lines) {
@@ -258,7 +264,7 @@ export function useSpeech(lang = "en-GB") {
       }
       if (token === speakToken.current) setState("idle");
     },
-    [synth, voice, muted, lang],
+    [synth, muted, lang],
   );
 
   /** Listens once. Resolves with the final transcript, or null on silence/abort/error.
@@ -369,8 +375,8 @@ export function useSpeech(lang = "en-GB") {
   );
 
   return {
-    canSpeak: !!synth,
-    canListen: !!RecCtor && !micBlocked,
+    canSpeak: mounted && !!synth,
+    canListen: mounted && !!RecCtor && !micBlocked,
     micBlocked,
     voiceName: voice?.name ?? null,
     state,

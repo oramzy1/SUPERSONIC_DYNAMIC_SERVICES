@@ -337,7 +337,8 @@ function QuoteRequest() {
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-semibold sm:text-base">Prefer to talk it through?</span>
               <span className="block text-xs text-muted-foreground sm:text-sm">
-                Book with our voice assistant, one question at a time. Speak, tap or type.
+                Book with our voice assistant, one question at a time. Speak, tap or type.{" "}
+                <span lang="nl">Ook in het Nederlands.</span>
               </span>
             </span>
             <ArrowRight className="h-4 w-4 shrink-0 text-primary transition-transform group-hover:translate-x-1" />

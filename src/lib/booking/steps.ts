@@ -10,6 +10,8 @@ import {
   type ServiceType,
 } from "./schema";
 import { type Option, volumeSynonyms } from "./parse";
+import { locale, type Lang } from "./i18n";
+import { ACK_NL, SHORT_SERVICE_NL, STEPS_NL } from "./steps.nl";
 
 export type Answers = Partial<QuoteFormData> & { useAccount?: boolean; videoUrl?: string | null };
 
@@ -35,6 +37,7 @@ export type Ctx = {
   accountName?: string;
   accountEmail?: string;
   voice?: boolean;
+  lang?: Lang;
 };
 
 export type Step = {
@@ -438,49 +441,62 @@ export const STEPS: Step[] = [
   },
 ];
 
-export const activeSteps = (a: Answers) => STEPS.filter((s) => !s.when || s.when(a));
+/** The questions that apply, in the customer's language. Only wording differs between languages:
+ * ids, fields, option values and rules are shared, so the request we receive is the same. */
+export const activeSteps = (a: Answers, lang: Lang = "en") =>
+  STEPS.filter((s) => !s.when || s.when(a)).map((s) =>
+    lang === "nl" ? { ...s, ...STEPS_NL[s.id] } : s,
+  );
 
-// ─── Acknowledgements: short reactions to the answer just given ───
+export const shortService = (s: ServiceType, lang: Lang = "en") =>
+  (lang === "nl" ? SHORT_SERVICE_NL : SHORT_SERVICE)[s];
 
 const pick = <T>(xs: T[], seed: number) => xs[Math.abs(seed) % xs.length];
 
-export function acknowledge(step: Step, a: Answers, seed: number): string {
+const ACK_EN: typeof ACK_NL = {
+  service: (name) => [`${name}, lovely.`, `${name}, great choice.`, "Perfect."],
+  extras: ["Noted.", "Good thinking.", "Added."],
+  noExtras: ["No extras, no problem.", "Keeping it simple, nice."],
+  description: ["That's really helpful, thank you.", "Thanks, that helps a lot."],
+  video: "Video's in, thank you!",
+  account: "Great.",
+  skipped: ["Sure, we'll skip that.", "No worries."],
+  readBack: ["got it.", "perfect.", "lovely.", "noted."],
+  size: (m3) => `${m3} cubic metres, good choice.`,
+  other: ["Got it.", "Thanks.", "Okay.", "Great.", ""],
+};
+
+// ─── Acknowledgements: short reactions to the answer just given ───
+
+export function acknowledge(step: Step, a: Answers, seed: number, lang: Lang = "en"): string {
+  const ack = lang === "nl" ? ACK_NL : ACK_EN;
   const v = step.field ? a[step.field] : undefined;
   switch (step.id) {
     case "service":
-      return pick(
-        [
-          `${SHORT_SERVICE[a.serviceType as ServiceType]}, lovely.`,
-          `${SHORT_SERVICE[a.serviceType as ServiceType]}, great choice.`,
-          "Perfect.",
-        ],
-        seed,
-      );
+      return pick(ack.service(shortService(a.serviceType as ServiceType, lang)), seed);
     case "extras":
-      return Array.isArray(v) && v.length
-        ? pick(["Noted.", "Good thinking.", "Added."], seed)
-        : pick(["No extras, no problem.", "Keeping it simple, nice."], seed);
+      return pick(Array.isArray(v) && v.length ? ack.extras : ack.noExtras, seed);
     case "description":
-      return pick(["That's really helpful, thank you.", "Thanks, that helps a lot."], seed);
+      return pick(ack.description, seed);
     case "video":
-      return a.videoUrl ? "Video's in, thank you!" : "";
+      return a.videoUrl ? ack.video : "";
     case "account":
-      return a.useAccount ? "Great." : "";
+      return a.useAccount ? ack.account : "";
     default:
-      if (step.optional && !v) return pick(["Sure, we'll skip that.", "No worries."], seed);
+      if (step.optional && !v) return pick(ack.skipped, seed);
       // Read back values that were accepted without a question, so a slip is easy to catch.
       if (v && ["postcode", "date", "phone", "weight"].includes(step.kind))
-        return `${readBack(step, v)}, ${pick(["got it.", "perfect.", "lovely.", "noted."], seed)}`;
+        return `${readBack(step, v, lang)}, ${pick(ack.readBack, seed)}`;
       if (v && step.id === "storageSize")
-        return `${String(v).split("_")[1]?.replace("m3", " cubic metres") ?? "That size"}, good choice.`;
-      return pick(["Got it.", "Thanks.", "Okay.", "Great.", ""], seed);
+        return ack.size(String(v).split("_")[1]?.replace("m3", "") ?? "");
+      return pick(ack.other, seed);
   }
 }
 
 /** The spoken lines for arriving at a step: a reaction to the last answer, then the question. */
 export function linesFor(step: Step, prev: Step | null, c: Ctx, seed: number): Line[] {
   const lines: Line[] = [];
-  const ack = prev ? acknowledge(prev, c.a, seed) : "";
+  const ack = prev ? acknowledge(prev, c.a, seed, c.lang) : "";
   if (ack) lines.push({ text: ack, mood: "bright" });
   const q = pick(step.say(c), seed + step.id.length);
   lines.push({
@@ -490,7 +506,7 @@ export function linesFor(step: Step, prev: Step | null, c: Ctx, seed: number): L
   return lines;
 }
 
-export function readBack(step: Step, value: unknown): string {
+export function readBack(step: Step, value: unknown, lang: Lang = "en"): string {
   const s = String(value ?? "");
   switch (step.kind) {
     case "postcode":
@@ -499,10 +515,12 @@ export function readBack(step: Step, value: unknown): string {
       const d = new Date(`${s}T12:00:00`);
       return Number.isNaN(d.getTime())
         ? s
-        : d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+        : d.toLocaleDateString(locale(lang), { weekday: "long", day: "numeric", month: "long" });
     }
     case "email":
-      return s.replace("@", " at ").replace(/\./g, " dot ");
+      return lang === "nl"
+        ? s.replace("@", " apenstaartje ").replace(/\./g, " punt ")
+        : s.replace("@", " at ").replace(/\./g, " dot ");
     case "phone":
       return s.split("").join(" ");
     case "longtext":
